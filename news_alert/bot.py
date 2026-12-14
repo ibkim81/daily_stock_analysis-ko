@@ -74,20 +74,72 @@ GENERAL_FEEDS: list[tuple[str, str]] = [
     ("Bloomberg", "https://feeds.bloomberg.com/technology/news.rss"),
 ]
 
-# 김용범호 / 자본시장 대전환 추적용 검색 피드 (언론사 무관)
-KIM_FEEDS: list[tuple[str, str]] = [
-    ("", _bing("자본시장대전환위", last_24h=True)),
-    ("", _bing("김용범", last_24h=True)),
-    ("", _bing("자본시장대전환위")),
-    ("", _bing("자본시장 대전환위원회")),
-    ("", _bing("주식시장 대전환")),
-    ("", _bing("김용범 자본시장")),
-    ("", _bing("김용범 위원장 증시")),
-]
+# ---------------------------------------------------------------- 특별 추적 주제(트랙)
+# 같은 중요도로 따로 추적하는 주제들. 주제마다 검색 피드·제목 키워드·AI에게 줄 설명이 다르다.
+@dataclass(frozen=True)
+class Track:
+    key: str            # 저장소 기록용 이름
+    label: str          # 메시지 머리말 (예: "🏛 김용범호 · 자본시장 대전환")
+    feeds: tuple        # (언론사, RSS 주소) 목록
+    keywords: re.Pattern
+    relevance: str      # 어떤 기사를 남길지 (AI 분류용)
+    background: str     # 요약할 때 알려 줄 배경 사실
+    focus: str          # 요약할 때 무엇을 중심으로 쓸지
 
-KIM_KEYWORDS = re.compile(
-    r"김용범|대전환위|자대위|자본시장\s*대전환|주식시장\s*대전환|자본시장대전환|주식시장대전환"
+
+KIM_TRACK = Track(
+    key="kim",
+    label="🏛 김용범호 · 자본시장 대전환",
+    feeds=(
+        ("", _bing("자본시장대전환위", last_24h=True)),
+        ("", _bing("김용범", last_24h=True)),
+        ("", _bing("자본시장대전환위")),
+        ("", _bing("자본시장 대전환위원회")),
+        ("", _bing("주식시장 대전환")),
+        ("", _bing("김용범 자본시장")),
+        ("", _bing("김용범 위원장 증시")),
+    ),
+    keywords=re.compile(
+        r"김용범|대전환위|자대위|자본시장\s*대전환|주식시장\s*대전환|자본시장대전환|주식시장대전환"
+    ),
+    relevance="김용범 위원장/자본시장대전환위원회·주식시장 대전환 정책과 실제로 관련된 기사",
+    background=(
+        "자본시장대전환위원회(자대위)는 대통령 소속 자문기구이며, 위원장은 김용범 메리츠금융지주 "
+        "부회장(민간 출신)이다. '김용범호'는 이 위원회를 뜻한다."
+    ),
+    focus=(
+        "'김용범호 자본시장 대전환' 정책을 추적하는 개인 투자자용 브리핑. "
+        "points 에는 제도·법안명·대상·일정·숫자를 담는다."
+    ),
 )
+
+# 사용자 요청(2026-12-14): 미리캐피탈도 김용범호와 같은 중요도로, 단 별도 칸으로 추적
+MIRI_TRACK = Track(
+    key="miri",
+    label="🔎 미리캐피탈 동향",
+    feeds=(
+        ("", _bing("미리캐피탈", last_24h=True)),
+        ("", _bing("미리캐피탈")),
+        ("", _bing("Miri Capital Korea")),
+    ),
+    keywords=re.compile(r"미리\s*캐피탈|Miri\s*Capital", re.IGNORECASE),
+    relevance="미리캐피탈(Miri Capital, 미국계 운용사)의 한국 기업 투자·인수·지분 변동·회수(엑시트) 소식",
+    background=(
+        "미리캐피탈(Miri Capital)은 한국 중소형주에 투자하는 미국계 운용사다. "
+        "자본시장대전환위원회와의 관계는 기사에 나온 경우에만 쓴다."
+    ),
+    focus=(
+        "미리캐피탈의 한국 투자를 추적하는 개인 투자자용 브리핑. points 에는 대상 종목명, "
+        "지분율·금액·가격, 투자 목적(일반투자/경영참여 등), 함께 한 투자자, 일정을 기사에 나온 대로 담는다. "
+        "impact 에는 해당 종목과 비슷한 처지의 종목에 주는 의미를 쓴다."
+    ),
+)
+
+TRACKS: tuple[Track, ...] = (KIM_TRACK, MIRI_TRACK)
+
+# 예전 이름 호환
+KIM_FEEDS = list(KIM_TRACK.feeds)
+KIM_KEYWORDS = KIM_TRACK.keywords
 
 
 def _env_int(name: str, default: int) -> int:
@@ -219,32 +271,53 @@ def dedupe(items: list[Item]) -> list[Item]:
 
 
 # ---------------------------------------------------------------- LLM
+def _model_chain(model: Optional[str]) -> list[str]:
+    """먼저 쓸 모델 + 실패(과부하·한도 초과) 때 넘어갈 모델들. 중복은 뺀다."""
+    first = model or os.getenv("NEWS_ALERT_MODEL") or f"gemini/{os.getenv('GEMINI_MODEL', 'gemini-flash-lite-latest')}"
+    chain = [first]
+    chain += [m.strip() for m in (os.getenv("LITELLM_FALLBACK_MODELS") or "").split(",") if m.strip()]
+    if os.getenv("NEWS_ALERT_MODEL"):
+        chain.append(os.getenv("NEWS_ALERT_MODEL").strip())
+    chain.append("gemini/gemini-flash-lite-latest")
+    out: list[str] = []
+    for m in chain:
+        if m not in out:
+            out.append(m)
+    return out
+
+
 def llm_json(prompt: str, max_tokens: int = 16000, model: Optional[str] = None) -> object:
     """model 을 주지 않으면 NEWS_ALERT_MODEL(30분마다 도는 봇용 가벼운 모델)을 쓴다.
 
     Gemini 무료 한도는 모델마다 따로 세므로, 자주 도는 봇과 아침 브리핑이 다른 모델을 쓰면
     봇이 아침 브리핑 몫까지 써 버리는 일을 막을 수 있다.
+    모델이 과부하(503)나 한도 초과(429)로 실패하면 다음 모델로 넘어간다.
     """
     import litellm
 
-    model = model or os.getenv("NEWS_ALERT_MODEL") or f"gemini/{os.getenv('GEMINI_MODEL', 'gemini-flash-lite-latest')}"
     last_err: Exception | None = None
-    for _ in range(2):
-        resp = litellm.completion(
-            model=model,
-            api_key=os.getenv("GEMINI_API_KEY"),
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=max_tokens,  # Gemini 3는 사고 토큰도 여기서 차감되므로 넉넉히
-            response_format={"type": "json_object"},
-            num_retries=3,  # 503 과부하 등 일시 오류 재시도
-        )
-        text = resp.choices[0].message.content or ""
-        m = re.search(r"\{.*\}|\[.*\]", text, re.S)
-        try:
-            return json.loads(m.group(0) if m else text)
-        except json.JSONDecodeError as e:
-            last_err = e
-            logger.warning("LLM JSON 파싱 실패, 재시도: %s / %s", e, text[-200:])
+    for current in _model_chain(model):
+        for _ in range(2):
+            try:
+                resp = litellm.completion(
+                    model=current,
+                    api_key=os.getenv("GEMINI_API_KEY"),
+                    messages=[{"role": "user", "content": prompt}],
+                    max_tokens=max_tokens,  # Gemini 3는 사고 토큰도 여기서 차감되므로 넉넉히
+                    response_format={"type": "json_object"},
+                    num_retries=2,  # 일시 오류는 같은 모델로 조금 더 시도
+                )
+            except Exception as e:  # noqa: BLE001 - 과부하·한도 초과 등: 다음 모델로
+                last_err = e
+                logger.warning("모델 %s 실패, 다음 모델로 넘어감: %s", current, str(e).splitlines()[0][:150])
+                break
+            text = resp.choices[0].message.content or ""
+            m = re.search(r"\{.*\}|\[.*\]", text, re.S)
+            try:
+                return json.loads(m.group(0) if m else text)
+            except json.JSONDecodeError as e:
+                last_err = e
+                logger.warning("LLM JSON 파싱 실패, 재시도: %s / %s", e, text[-200:])
     raise last_err  # type: ignore[misc]
 
 
@@ -278,12 +351,11 @@ JSON으로만 답하라: {{"picks": [{{"id": 번호, "importance": 점수, "ko_t
     return picks[:MAX_GENERAL_PER_RUN]
 
 
-def cluster_kim(items: list[Item], already_sent: list[str], model: Optional[str] = None) -> list[dict]:
+def cluster_track(track: Track, items: list[Item], already_sent: list[str], model: Optional[str] = None) -> list[dict]:
     lines = "\n".join(f"{it.id}. [{it.source}] {it.title} | {it.summary[:120]}" for it in items)
     sent = "\n".join(f"- {t}" for t in already_sent) or "(없음)"
-    prompt = f"""다음은 '김용범' 또는 '자본시장(주식시장) 대전환위원회'(김용범호) 관련 키워드로 수집한 기사다.
-1) 김용범 정책실장/자본시장대전환위원회·주식시장 대전환 정책과 실제로 관련된 기사만 남겨라
-   (동명이인·무관한 지역 뉴스 등은 제외).
+    prompt = f"""다음은 '{track.label}' 주제로 수집한 기사다.
+1) {track.relevance}만 남겨라 (동명이인·무관한 기사는 제외).
 2) 같은 사건/발표를 다룬 기사끼리 하나의 묶음(cluster)으로 묶어라.
 3) 최근 이미 요약해 보낸 주제와 같은 사건이면서 새로운 내용이 없으면 제외하라.
 4) 각 묶음에 대표 제목(headline, 한국어, 40자 이내)을 붙이고, 묶음 안 기사 id를 대표성 높은 순으로 나열.
@@ -299,27 +371,26 @@ JSON으로만 답하라: {{"clusters": [{{"headline": "...", "ids": [번호, ...
     return data.get("clusters", []) if isinstance(data, dict) else []
 
 
-def summarize_kim(headline: str, articles: list[dict], model: Optional[str] = None) -> dict:
+def summarize_track(track: Track, headline: str, articles: list[dict], model: Optional[str] = None) -> dict:
     body = "\n\n".join(
         f"### [{a['source']}] {a['title']}\n{a['text'][:3500]}" for a in articles
     )
-    prompt = f"""너는 증권사 리서치센터의 정책 담당 애널리스트다.
+    prompt = f"""너는 증권사 리서치센터 애널리스트다.
 주제: {headline}
 
-배경(기사로 확인된 사실): 자본시장대전환위원회(자대위)는 대통령 소속 자문기구이며,
-위원장은 김용범 메리츠금융지주 부회장(민간 출신)이다. '김용범호'는 이 위원회를 뜻한다.
+배경(기사로 확인된 사실): {track.background}
 
 엄격한 규칙:
 - 정당명, 여당/야당, 소속 기관, 직함은 아래 기사 본문에 그대로 나온 경우에만 쓴다. 추측 금지.
-- 위원회를 특정 정당의 기구로 표현하지 마라(정당 '특위'가 별도로 나오면 구분해서 쓴다).
+- 정부 위원회를 특정 정당의 기구로 표현하지 마라(정당 '특위'가 별도로 나오면 구분해서 쓴다).
 - 기사 본문에 없는 숫자·일정·인물·평가는 쓰지 않는다. 정보가 부족하면 항목을 짧게 쓰거나 빈 값으로 둔다.
-아래 기사들(같은 사건)을 읽고, '김용범호 자본시장 대전환' 정책을 추적하는 개인 투자자용 브리핑을 써라.
+
+아래 기사들(같은 사건)을 읽고 {track.focus}
 
 - summary: 무슨 일이 있었는지 2문장 (본문 근거)
-- points: 핵심 내용 3~5개 (구체적 숫자·일정·대상·법안명 포함, 각 1문장)
-- impact: 주식시장·업종·투자자에게 의미 1~2문장 (수혜/부담 업종이 있으면 언급, 과장 금지)
+- points: 핵심 내용 3~5개 (각 1문장)
+- impact: 주식시장·업종·투자자에게 의미 1~2문장 (과장 금지)
 - next: 앞으로 지켜볼 일정/변수 1문장 (기사에 없으면 빈 문자열)
-기사에 없는 내용은 지어내지 마라.
 
 기사:
 {body}
@@ -327,6 +398,14 @@ def summarize_kim(headline: str, articles: list[dict], model: Optional[str] = No
 JSON으로만 답하라: {{"summary": "...", "points": ["..."], "impact": "...", "next": "..."}}"""
     data = llm_json(prompt, max_tokens=16000, model=model)
     return data if isinstance(data, dict) else {}
+
+
+def cluster_kim(items: list[Item], already_sent: list[str], model: Optional[str] = None) -> list[dict]:
+    return cluster_track(KIM_TRACK, items, already_sent, model)
+
+
+def summarize_kim(headline: str, articles: list[dict], model: Optional[str] = None) -> dict:
+    return summarize_track(KIM_TRACK, headline, articles, model)
 
 
 # ---------------------------------------------------------------- 본문/URL 보강
@@ -441,9 +520,10 @@ def fmt_general(source: str, ko_title: str, orig_title: str, url: str) -> str:
     return msg + f"\n{e(url)}"
 
 
-def fmt_kim(headline: str, s: dict, articles: list[dict]) -> str:
+def fmt_track(track: Track, headline: str, s: dict, articles: list[dict]) -> str:
     e = html.escape
-    parts = ["🏛 <b>[김용범호 · 자본시장 대전환]</b>", f"<b>{e(headline)}</b>", ""]
+    emoji, _, name = track.label.partition(" ")
+    parts = [f"{emoji} <b>[{e(name)}]</b>", f"<b>{e(headline)}</b>", ""]
     if s.get("summary"):
         parts += [e(s["summary"]), ""]
     if s.get("points"):
@@ -471,6 +551,40 @@ def is_direct_url(url: Optional[str]) -> bool:
 
 
 # ---------------------------------------------------------------- 실행
+def run_track(track: Track, items: list[Item], store: "Store", tg: "Telegram", dry_run: bool) -> None:
+    if not items:
+        return
+    for i, it in enumerate(items, 1):
+        it.id = i
+    by_id = {it.id: it for it in items}
+    try:
+        clusters = cluster_track(track, items, store.recent_sent(track.key, 72))
+    except Exception as e:  # noqa: BLE001
+        logger.error("%s 분류 실패(다음 실행 때 재시도): %s", track.label, e)
+        return
+    failed: set[str] = set()
+    for c in clusters:
+        members = [by_id[i] for i in c.get("ids", []) if i in by_id]
+        if not members:
+            continue
+        headline = c.get("headline") or members[0].title
+        members.sort(key=lambda x: x.via_gnews)  # 직접 링크(언론사 RSS) 우선
+        articles = [enrich(m) for m in members[:3]]
+        readable = [a for a in articles if a["full"]]
+        try:
+            # 본문을 하나도 못 읽었으면 추측 요약 대신 제목+링크만 보냄
+            s = summarize_track(track, headline, readable) if readable else {}
+        except Exception as e:  # noqa: BLE001
+            logger.error("요약 실패(다음 실행 때 재시도): %s", e)
+            failed.update(m.key for m in members)
+            continue
+        extra = [{"source": m.source, "title": m.title, "url": m.link if not m.via_gnews else None} for m in members[3:4]]
+        if tg.send(fmt_track(track, headline, s, articles + extra)):
+            store.add_sent(track.key, headline)
+    if not dry_run:
+        store.mark_seen([it.key for it in items if it.key not in failed])
+
+
 def run_once(dry_run: bool, init_only: bool = False) -> None:
     store = Store(DB_PATH)
     tg = Telegram(dry_run)
@@ -478,55 +592,37 @@ def run_once(dry_run: bool, init_only: bool = False) -> None:
     cutoff = now - timedelta(hours=MAX_AGE_HOURS)
 
     general = dedupe(collect(GENERAL_FEEDS))
-    kim_search = dedupe(collect(KIM_FEEDS))
+    searched = {t.key: dedupe(collect(list(t.feeds))) for t in TRACKS}
 
     if init_only or (store.is_empty() and not dry_run):
         # 첫 실행: 지금 있는 기사는 '본 것'으로만 기록해 폭탄 발송 방지
-        store.mark_seen([it.key for it in general + kim_search])
-        logger.info("초기화 완료: 기존 기사 %d건 기록", len(general) + len(kim_search))
+        all_items = general + [it for items in searched.values() for it in items]
+        store.mark_seen([it.key for it in all_items])
+        logger.info("초기화 완료: 기존 기사 %d건 기록", len(all_items))
         return
 
     def fresh(it: Item) -> bool:
         return not store.is_seen(it.key) and (it.published is None or it.published >= cutoff)
 
-    new_general = [it for it in general if fresh(it)]
-    new_kim = [it for it in dedupe(kim_search + [it for it in general if KIM_KEYWORDS.search(it.title)]) if fresh(it)]
-    kim_keys = {it.key for it in new_kim}
-    new_general = [it for it in new_general if it.key not in kim_keys]
-    logger.info("새 기사: 일반 %d건, 김용범호 후보 %d건", len(new_general), len(new_kim))
+    # 주제별 후보: 그 주제 검색 결과 + 일반 피드 중 제목에 키워드가 있는 기사.
+    # 한 기사는 먼저 나온 주제 하나에만 넣는다.
+    taken: set[str] = set()
+    per_track: dict[str, list[Item]] = {}
+    for t in TRACKS:
+        pool = dedupe(searched[t.key] + [it for it in general if t.keywords.search(it.title)])
+        cands = [it for it in pool if t.keywords.search(it.title + " " + it.summary) and fresh(it) and it.key not in taken]
+        taken.update(it.key for it in cands)
+        per_track[t.key] = cands
+    new_general = [it for it in general if fresh(it) and it.key not in taken]
+    logger.info(
+        "새 기사: 일반 %d건, %s",
+        len(new_general),
+        ", ".join(f"{t.label.split(' ', 1)[1]} 후보 {len(per_track[t.key])}건" for t in TRACKS),
+    )
 
-    # ---- 특별 트랙: 김용범호
-    if new_kim:
-        for i, it in enumerate(new_kim, 1):
-            it.id = i
-        by_id = {it.id: it for it in new_kim}
-        try:
-            clusters = cluster_kim(new_kim, store.recent_sent("kim", 72))
-        except Exception as e:  # noqa: BLE001
-            logger.error("김용범호 분류 실패: %s", e)
-            clusters = None
-        failed: set[str] = set()
-        if clusters is not None:
-            for c in clusters:
-                members = [by_id[i] for i in c.get("ids", []) if i in by_id]
-                if not members:
-                    continue
-                # 직접 링크(언론사 RSS)를 우선 사용
-                members.sort(key=lambda x: x.via_gnews)
-                articles = [enrich(m) for m in members[:3]]
-                readable = [a for a in articles if a["full"]]
-                try:
-                    # 본문을 하나도 못 읽었으면 추측 요약 대신 제목+링크만 보냄
-                    s = summarize_kim(c.get("headline", members[0].title), readable) if readable else {}
-                except Exception as e:  # noqa: BLE001
-                    logger.error("요약 실패(다음 실행 때 재시도): %s", e)
-                    failed.update(m.key for m in members)
-                    continue
-                extra = [{"source": m.source, "title": m.title, "url": m.link if not m.via_gnews else None} for m in members[3:4]]
-                if tg.send(fmt_kim(c.get("headline", members[0].title), s, articles + extra)):
-                    store.add_sent("kim", c.get("headline", members[0].title))
-            if not dry_run:
-                store.mark_seen([it.key for it in new_kim if it.key not in failed])
+    # ---- 특별 트랙: 김용범호, 미리캐피탈 (같은 중요도, 메시지는 따로)
+    for t in TRACKS:
+        run_track(t, per_track[t.key], store, tg, dry_run)
 
     # ---- 일반 트랙
     if new_general:

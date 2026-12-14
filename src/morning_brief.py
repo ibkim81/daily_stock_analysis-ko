@@ -314,23 +314,34 @@ KIM_MAX_TOPICS = 3
 KIM_LOOKBACK_HOURS = 36
 
 
-def build_kim_section(max_topics: int = KIM_MAX_TOPICS, lookback_hours: int = KIM_LOOKBACK_HOURS) -> List[str]:
-    """최근 기사에서 김용범 자본시장대전환위원회 소식을 주제별로 묶어 요약한다.
+def build_track_section(
+    track_key: str = "kim",
+    max_topics: int = KIM_MAX_TOPICS,
+    lookback_hours: int = KIM_LOOKBACK_HOURS,
+) -> List[str]:
+    """최근 기사에서 특별 추적 주제(김용범호, 미리캐피탈 등) 소식을 주제별로 묶어 요약한다.
 
     기사 본문을 읽은 주제만 요약하고, 본문을 못 읽으면 제목과 링크만 적는다(추측 요약 금지).
     실패하면 '확인 못 함' 한 줄만 돌려준다.
     """
     from datetime import timedelta, timezone
 
-    lines = ["", "🏛 **김용범호 · 자본시장 대전환**"]
     try:
         from news_alert import bot as nb
 
+        track = next(t for t in nb.TRACKS if t.key == track_key)
+    except Exception as exc:  # 뉴스 봇 모듈을 못 불러오면 칸 자체를 '확인 못 함'으로
+        logger.warning("[아침 브리핑] 추적 주제 %s 불러오기 실패: %s", track_key, exc)
+        return ["", f"**{track_key}**", f"　{NA}"]
+
+    lines = ["", f"**{track.label}**"]
+    try:
         cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
-        items = nb.dedupe(nb.collect(nb.KIM_FEEDS))
+        items = nb.dedupe(nb.collect(list(track.feeds)))
         items = [
             it for it in items
-            if nb.KIM_KEYWORDS.search(it.title) and (it.published is None or it.published >= cutoff)
+            if track.keywords.search(it.title + " " + it.summary)
+            and (it.published is None or it.published >= cutoff)
         ]
         if not items:
             lines.append(f"　최근 {lookback_hours}시간 새 소식 없음")
@@ -342,7 +353,7 @@ def build_kim_section(max_topics: int = KIM_MAX_TOPICS, lookback_hours: int = KI
         model = os.getenv("MORNING_BRIEF_KIM_MODEL") or (
             f"gemini/{os.getenv('GEMINI_MODEL')}" if os.getenv("GEMINI_MODEL") else None
         )
-        clusters = nb.cluster_kim(items, [], model=model)
+        clusters = nb.cluster_track(track, items, [], model=model)
         shown = 0
         for c in clusters:
             members = [by_id[i] for i in c.get("ids", []) if i in by_id]
@@ -351,7 +362,7 @@ def build_kim_section(max_topics: int = KIM_MAX_TOPICS, lookback_hours: int = KI
             headline = c.get("headline") or members[0].title
             articles = [nb.enrich(m) for m in members[:2]]
             readable = [a for a in articles if a.get("full")]
-            summary = nb.summarize_kim(headline, readable, model=model) if readable else {}
+            summary = nb.summarize_track(track, headline, readable, model=model) if readable else {}
             lines.append("")
             lines.append(f"▶ **{headline}**")
             if summary.get("summary"):
@@ -370,8 +381,16 @@ def build_kim_section(max_topics: int = KIM_MAX_TOPICS, lookback_hours: int = KI
         if not shown:
             lines.append("　관련 소식 없음 (무관한 기사만 검색됨)")
     except Exception as exc:  # 수집·요약 실패해도 브리핑 전체는 보냄
-        logger.warning("[아침 브리핑] 김용범호 소식 만들기 실패: %s", exc)
+        logger.warning("[아침 브리핑] %s 소식 만들기 실패: %s", track.label, exc)
         lines.append(f"　{NA} (뉴스 수집·요약 실패)")
+    return lines
+
+
+def build_kim_section(max_topics: int = KIM_MAX_TOPICS, lookback_hours: int = KIM_LOOKBACK_HOURS) -> List[str]:
+    """김용범호 칸 + 미리캐피탈 동향 칸 (같은 중요도, 칸은 따로)."""
+    lines = build_track_section("kim", max_topics, lookback_hours)
+    if os.getenv("MORNING_BRIEF_MIRI", "true").strip().lower() not in {"0", "false", "no", "off"}:
+        lines += build_track_section("miri", max_topics, lookback_hours)
     return lines
 
 
