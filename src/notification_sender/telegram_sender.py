@@ -160,7 +160,10 @@ class TelegramSender:
             if response.status_code == 200:
                 result = response.json()
                 if result.get('ok'):
-                    logger.info("Telegram 메시지 발송 완료")
+                    logger.info(
+                        "Telegram 메시지 발송 완료 (message_id=%s)",
+                        (result.get('result') or {}).get('message_id'),
+                    )
                     return True
                 else:
                     error_desc = result.get('description', '알 수 없는 오류')
@@ -242,7 +245,10 @@ class TelegramSender:
                 return False
 
             if result.get('ok'):
-                logger.info("Telegram 메시지 발송 완료 (일반 텍스트)")
+                logger.info(
+                    "Telegram 메시지 발송 완료 (일반 텍스트, message_id=%s)",
+                    (result.get('result') or {}).get('message_id'),
+                )
                 return True
 
             logger.error("Telegram 일반 텍스트 대체 발송 실패: Telegram API가 ok=false 반환")

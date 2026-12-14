@@ -2973,6 +2973,13 @@ class DataFetcherManager:
             logger.debug(f"[매물대 분포] 기능이 꺼져 있어 {stock_code} 건너뜀")
             return None
 
+        # 매물대 분포는 A주(중국 본토) 전용 데이터. 한국/일본/대만/미국/홍콩 종목을
+        # 동방재부(东方财富) 서버에 물어보면 실패만 하고 IP 빈도 제한까지 걸리므로 건너뜀.
+        market = _market_tag(stock_code)
+        if market != "cn":
+            logger.debug(f"[매물대 분포] {stock_code}은(는) {market} 시장 종목이라 매물대 분포 데이터 없음, 건너뜀")
+            return None
+
         circuit_breaker = get_chip_circuit_breaker()
 
         candidate_fetchers = []

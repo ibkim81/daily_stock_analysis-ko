@@ -162,12 +162,17 @@ class DiscordSender:
         """
         payload = {
             'content': content,
-            'username': 'A股分析机器人',
+            'username': '가즈아81의 아침 브리핑',
             'avatar_url': 'https://picsum.photos/200'
         }
 
+        # wait=true: Discord가 채널에 실제로 올라간 메시지(id 포함)를 돌려줘서 도착을 확인할 수 있음
+        webhook_url = self._discord_config['webhook_url']
+        if 'wait=' not in webhook_url:
+            webhook_url = f"{webhook_url}{'&' if '?' in webhook_url else '?'}wait=true"
+
         return self._post_discord_message(
-            self._discord_config['webhook_url'],
+            webhook_url,
             payload,
             success_statuses=(200, 204),
             verify=self._webhook_verify_ssl,
@@ -242,7 +247,16 @@ class DiscordSender:
                 return False
 
             if response.status_code in success_statuses:
-                logger.info("Discord %s 메시지 발송 완료", channel_name)
+                message_id = None
+                if response.status_code == 200:
+                    try:
+                        message_id = (response.json() or {}).get('id')
+                    except ValueError:
+                        message_id = None
+                if message_id:
+                    logger.info("Discord %s 메시지 발송 완료 (message_id=%s)", channel_name, message_id)
+                else:
+                    logger.info("Discord %s 메시지 발송 완료", channel_name)
                 return True
 
             if response.status_code == 429 and attempt < DISCORD_MAX_RETRIES:

@@ -1,0 +1,72 @@
+name: 경제뉴스 알림 (30분마다)
+
+# 한경·매경·조중동·블룸버그 주요기사 + 김용범호(자본시장 대전환) 요약을 텔레그램으로 보냅니다.
+# 코드: news_alert/bot.py
+# 필요한 설정 (Settings → Secrets and variables → Actions):
+#   Secrets  : GEMINI_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+#   Variables: NEWS_ALERT_MODEL (권장: gemini/gemini-3.1-flash-lite)
+# 잠시 멈추려면 Actions 탭 → 이 워크플로 → '...' → Disable workflow
+
+on:
+  schedule:
+    # 매 정시 7분·37분 (정각은 GitHub 실행이 몰려 늦어지기 쉬워서 피함). GitHub 사정에 따라 몇 분 늦을 수 있음.
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: news-alert
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 코드 내려받기
+        uses: actions/checkout@v5
+
+      - name: Python 환경 준비
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: requirements.txt
+
+      - name: 필요한 패키지만 설치 (전체 설치보다 빠름)
+        run: |
+          pip install feedparser requests python-dotenv beautifulsoup4 "litellm>=1.80.10,!=1.82.7,!=1.82.8,<1.99.0"
+
+      # 이미 보낸 기사 기록(data/news_alert.db)을 실행 사이에 이어서 씁니다.
+      # 없으면 첫 실행은 '본 것'으로만 기록하고 보내지 않아요(옛 기사 폭탄 방지).
+      - name: 보낸 기사 기록 불러오기
+        uses: actions/cache/restore@v4
+        with:
+          path: data/news_alert.db
+          key: news-alert-db-${{ github.run_id }}
+          restore-keys: |
+            news-alert-db-
+
+      - name: 뉴스 알림 실행
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
+          NEWS_ALERT_MODEL: ${{ vars.NEWS_ALERT_MODEL || 'gemini/gemini-3.1-flash-lite' }}
+          NEWS_ALERT_MAX_PER_RUN: ${{ vars.NEWS_ALERT_MAX_PER_RUN || '5' }}
+          NEWS_ALERT_MIN_SCORE: ${{ vars.NEWS_ALERT_MIN_SCORE || '7' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TAVILY_API_KEYS: ${{ secrets.TAVILY_API_KEYS }}
+        run: |
+          mkdir -p data logs
+          python -m news_alert
+
+      - name: 보낸 기사 기록 저장
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/news_alert.db
+          key: news-alert-db-${{ github.run_id }}
+
+      - name: 실행 기록 보기
+        if: always()
+        run: tail -30 logs/news_alert.log 2>/dev/null || echo "실행 기록 없음"

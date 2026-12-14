@@ -3772,6 +3772,50 @@ class StockAnalysisPipeline:
             return None
         return None
 
+    def _get_morning_brief(self, results: List[AnalysisResult]) -> Optional[str]:
+        """'아침 한 장' 브리핑을 한 번만 만들어 디스코드·텔레그램이 같이 쓴다 (뉴스 요약 AI 호출을 두 번 하지 않게)."""
+        cache = getattr(self, "_morning_brief_cache", None)
+        if cache is not None and cache[0] is results:
+            return cache[1]
+        brief = self._make_morning_brief(results)
+        self._morning_brief_cache = (results, brief)
+        return brief
+
+    def _build_discord_morning_brief(self, results: List[AnalysisResult]) -> Optional[str]:
+        """디스코드용 '아침 한 장' 메시지. 꺼져 있거나 만들기에 실패하면 None (전체 리포트로 대체)."""
+        from src import morning_brief
+
+        if not morning_brief.is_enabled():
+            return None
+        return self._get_morning_brief(results)
+
+    def _build_telegram_morning_brief(self, results: List[AnalysisResult]) -> Optional[str]:
+        """텔레그램용 '아침 한 장' 메시지(링크 주소를 그대로 보이게). 꺼져 있거나 실패하면 None (전체 리포트로 대체)."""
+        from src import morning_brief
+
+        if not morning_brief.telegram_enabled():
+            return None
+        brief = self._get_morning_brief(results)
+        return morning_brief.to_telegram_text(brief) if brief else None
+
+    def _make_morning_brief(self, results: List[AnalysisResult]) -> Optional[str]:
+        from src import morning_brief
+
+        try:
+            brief = morning_brief.build_morning_brief(results)
+        except Exception as e:
+            logger.error("아침 한 장 브리핑 만들기 실패, 전체 리포트로 대신 발송: %s", e)
+            return None
+        try:
+            out_dir = self._report_output_dir()
+            out_dir.mkdir(parents=True, exist_ok=True)
+            path = out_dir / f"discord_brief_{datetime.now().strftime('%Y%m%d')}.md"
+            path.write_text(brief, encoding="utf-8")
+            logger.info("디스코드 아침 브리핑 저장: %s (%d자)", path, len(brief))
+        except Exception as e:  # 저장 실패는 발송에 영향 없음
+            logger.warning("디스코드 아침 브리핑 파일 저장 실패: %s", e)
+        return brief
+
     @staticmethod
     def _default_report_filename() -> str:
         """Build default local report filename (aligned with notifier defaults)."""
@@ -4059,6 +4103,9 @@ class StockAnalysisPipeline:
                             use_image = self.notifier._should_use_image_for_channel(
                                 channel, image_bytes
                             )
+                            brief = self._build_telegram_morning_brief(results)
+                            if brief:
+                                return self.notifier.send_to_telegram(brief)
                             if use_image:
                                 return self.notifier._send_telegram_photo(image_bytes)
                             return self.notifier.send_to_telegram(report)
@@ -4205,9 +4252,10 @@ class StockAnalysisPipeline:
                             channel_error,
                         )
                     elif channel == NotificationChannel.DISCORD:
+                        discord_content = self._build_discord_morning_brief(results) or report
                         channel_success, channel_error = _send_channel_safely(
                             channel.value,
-                            lambda: self.notifier.send_to_discord(report),
+                            lambda: self.notifier.send_to_discord(discord_content),
                         )
                         non_wechat_success = channel_success or non_wechat_success
                         _record_channel_result(

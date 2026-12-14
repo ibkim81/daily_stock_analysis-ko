@@ -21,6 +21,14 @@ from anyio._backends import _asyncio
 
 T = TypeVar("T")
 
+# 한국어판 '아침 한 장' 브리핑은 실제 인터넷(Yahoo·뉴스 검색·Gemini)을 부른다.
+# 기존 테스트는 텔레그램이 전체 리포트를 받는다고 가정하고 인터넷 없이 돌아야 하므로,
+# 테스트 중에는 텔레그램 브리핑과 김용범호 뉴스 칸을 끈다(직접 켜는 테스트는 그대로 동작).
+import os as _os
+
+_os.environ.setdefault("TELEGRAM_MORNING_BRIEF", "false")
+_os.environ.setdefault("MORNING_BRIEF_KIM", "false")
+
 _original_call_soon_threadsafe = asyncio.BaseEventLoop.call_soon_threadsafe
 
 
