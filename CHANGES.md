@@ -156,3 +156,54 @@
 - 파일: `news_alert/bot.py` (`_model_chain`, `llm_json`)
 - 무엇을: 쓰던 모델이 503(과부하)이나 429(한도 초과)로 실패하면 `LITELLM_FALLBACK_MODELS` → `NEWS_ALERT_MODEL` → `gemini-flash-lite-latest` 순서로 다른 모델을 써요.
 - 왜: 시험 중 `gemini-3.8-flash`가 503 "high demand"로 세 번 다 실패해서 김용범호 칸이 "확인 못 함"으로 나왔어요. 바꾼 뒤 다시 돌리니 `gemini-3.8-flash`가 한도 초과로 막혔을 때 `gemini-3.5-flash`로 넘어가서 두 칸 모두 정상으로 만들어졌어요.
+
+---
+
+# 2026-12-14 AI 무료 한도 안에서 오래 쓰기
+
+AI Studio의 모델별 무료 한도(하루/분당)에 맞춰 일마다 모델을 나누고, 부르는 횟수를 줄였어요.
+기준: 3.8 Flash·3.6 Flash·3 Flash 각 하루 20번·분당 5번, 3.1 Flash Lite·3.5 Flash Lite 각 하루 500번·분당 15번.
+
+## 18. 일마다 다른 모델 (한도는 모델마다 따로 셈)
+
+- 파일: `news_alert/bot.py` (`_model_chain`), `.env`, 두 워크플로
+- 종목 분석: `gemini-3.8-flash` → 막히면 `gemini-3.6-flash` → `gemini-3-flash-preview`
+- 아침 브리핑의 김용범호·미리캐피탈 칸: `gemini-3.6-flash` (그나마 아래 20번 덕분에 보통 0번)
+- 뉴스 봇: `gemini-3.1-flash-lite` → 막히면 `gemini-3.5-flash-lite`. **뉴스 봇은 막혀도 아침용 모델로 넘어가지 않아요**(전에는 넘어가서 아침 몫을 썼어요).
+- 예비 모델로 쓰던 `gemini-3.5-flash`는 한도 표에 없어 확인할 수 없어서 뺐어요.
+- 종목 분석을 동시에 3개 → 1개씩(`MAX_WORKERS=1`). 3.8 Flash가 분당 5번까지라 동시에 돌리면 막히기 쉬워요.
+
+## 19. 뉴스 봇이 AI를 덜 부르게
+
+- 파일: `news_alert/bot.py` (`run_once`, `in_quiet_hours`, `_window_start`)
+- **밤에는 쉬기**: 한국 시간 23~6시는 돌지 않고, 아침 첫 실행에서 밤새 나온 기사를 한꺼번에 봐요(`NEWS_ALERT_QUIET_HOURS`, 기본 `23-6`). 마지막 처리 시각을 기록해 두고 그 뒤 기사를 보기 때문에 밤 기사를 빠뜨리지 않아요.
+- **조금 모아서 고르기**: 새 일반 기사가 3건 미만이면 AI를 부르지 않고 모아 둬요(`NEWS_ALERT_MIN_NEW`). 단 3시간 넘게 모았으면 처리해요.
+- **김용범호·미리캐피탈은 지금처럼 바로**: 새 소식이 있으면 그 실행에서 바로 보내요.
+
+## 20. 주제별 '묶기 + 요약'을 AI 한 번에
+
+- 파일: `news_alert/bot.py` (`analyze_track`, `run_track`)
+- 전에는 묶기 1번 + 묶음마다 요약 1번씩 불렀어요. 이제 기사 본문을 먼저 읽어 두고(인터넷만 씀), AI 한 번에 관련 기사 고르기·묶기·요약까지 해요. 한 번에 최대 8건(`NEWS_ALERT_MAX_TRACK_ITEMS`), 나머지는 다음 실행 때.
+- 본문을 못 읽은 기사만 있는 묶음은 요약을 비우고 제목·링크만 보내요(추측 요약 금지, 전과 같음).
+
+## 21. 아침 브리핑은 뉴스 봇 요약을 재사용
+
+- 파일: `news_alert/bot.py` (`Store.add_digest`, `recent_digests`), `src/morning_brief.py` (`_saved_digests`, `build_track_section`), `.github/workflows/00-daily-analysis.yml` (뉴스 알림 기록 불러오기)
+- 뉴스 봇이 보낸 김용범호·미리캐피탈 요약을 기록해 두고, 아침 브리핑은 최근 36시간 것을 그대로 가져다 써요(AI 0번).
+- 뉴스 봇이 12시간 넘게 안 돌았으면(기록을 믿을 수 없음) 브리핑이 직접 모아서 AI 한 번(주제당)으로 요약해요.
+
+## 22. 뉴스 봇은 한 곳에서만
+
+- 파일: `.github/workflows/news-alert.yml`
+- Actions의 뉴스 알림은 기본으로 꺼 두고, Variables에 `NEWS_ALERT_ON_ACTIONS=true`를 넣어야 일정 실행이 돌아요. 이 PC 작업 스케줄러와 동시에 돌면 같은 키 한도를 두 배로 쓰고 같은 기사가 두 번 오기 때문이에요. 일정도 한국 시간 06~23시로 맞췄어요.
+
+## 23. 첫 실행에 기사가 0건이면 매번 초기화만 하던 문제
+
+- 파일: `news_alert/bot.py` (`Store.is_empty`)
+- 첫 실행 때 받은 기사가 0건이면 '초기화했음' 표시가 남지 않아, 다음 실행도 계속 초기화만 하고 아무것도 보내지 않았어요. 새 테스트를 쓰다가 발견했고, 이제 초기화 시각을 따로 기록해요.
+
+## 시험 결과
+
+- 새 테스트 `tests/test_news_alert.py` 6개(쉬는 시간, 모델 넘어가기, 첫 실행, 일반 기사 모아 두기, 주제별 AI 1번·요약 저장, 아침 브리핑 재사용) 통과.
+- 관련 테스트 759개 통과. 두 워크플로 파일 형식 확인.
+- `gemini-3.6-flash`, `gemini-3.5-flash-lite`가 실제로 답하는 것 확인.

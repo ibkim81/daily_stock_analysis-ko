@@ -5,12 +5,17 @@ name: 경제뉴스 알림 (30분마다)
 # 필요한 설정 (Settings → Secrets and variables → Actions):
 #   Secrets  : GEMINI_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 #   Variables: NEWS_ALERT_MODEL (권장: gemini/gemini-3.1-flash-lite)
-# 잠시 멈추려면 Actions 탭 → 이 워크플로 → '...' → Disable workflow
+#
+# ⚠️ 한 곳에서만 돌리기: 이 PC 작업 스케줄러(NewsAlertBot)와 동시에 돌면 같은 AI 키 한도를 두 배로 쓰고
+#    같은 기사가 두 번 올 수 있어요. 그래서 기본은 꺼져 있고, Variables 에
+#    NEWS_ALERT_ON_ACTIONS=true 를 넣어야 일정 실행이 돌아요. 그때 이 PC 작업은 끄세요.
+# 잠시 멈추려면 NEWS_ALERT_ON_ACTIONS 를 false 로 바꾸거나 Actions 탭 → 이 워크플로 → '...' → Disable workflow
 
 on:
   schedule:
-    # 매 정시 7분·37분 (정각은 GitHub 실행이 몰려 늦어지기 쉬워서 피함). GitHub 사정에 따라 몇 분 늦을 수 있음.
-    - cron: '7,37 * * * *'
+    # 한국 시간 06~23시, 매시 7분·37분 (UTC 21~23시, 0~13시). 밤에는 AI 한도를 아끼려고 쉼.
+    # 정각은 GitHub 실행이 몰려 늦어지기 쉬워서 피함. GitHub 사정에 따라 몇 분 늦을 수 있음.
+    - cron: '7,37 0-13,21-23 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -19,6 +24,8 @@ concurrency:
 
 jobs:
   alert:
+    # 손으로 실행(Run workflow)은 항상, 일정 실행은 NEWS_ALERT_ON_ACTIONS=true 일 때만
+    if: github.event_name == 'workflow_dispatch' || vars.NEWS_ALERT_ON_ACTIONS == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -51,6 +58,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
           NEWS_ALERT_MODEL: ${{ vars.NEWS_ALERT_MODEL || 'gemini/gemini-3.1-flash-lite' }}
+          NEWS_ALERT_FALLBACK_MODELS: ${{ vars.NEWS_ALERT_FALLBACK_MODELS || 'gemini/gemini-3.5-flash-lite' }}
+          NEWS_ALERT_QUIET_HOURS: ${{ vars.NEWS_ALERT_QUIET_HOURS || '23-6' }}
+          NEWS_ALERT_MIN_NEW: ${{ vars.NEWS_ALERT_MIN_NEW || '3' }}
           NEWS_ALERT_MAX_PER_RUN: ${{ vars.NEWS_ALERT_MAX_PER_RUN || '5' }}
           NEWS_ALERT_MIN_SCORE: ${{ vars.NEWS_ALERT_MIN_SCORE || '7' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

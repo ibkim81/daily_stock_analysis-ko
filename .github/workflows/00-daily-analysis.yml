@@ -59,6 +59,16 @@ jobs:
       - name: 필요한 폴더 만들기
         run: |
           mkdir -p data logs reports
+
+      # 뉴스 알림 워크플로가 만들어 둔 김용범호·미리캐피탈 요약을 아침 브리핑이 재사용 (AI 호출 절약).
+      # 뉴스 알림을 Actions에서 안 돌리면 기록이 없고, 그때는 브리핑이 직접 요약해요.
+      - name: 뉴스 알림 기록 불러오기 (있으면)
+        uses: actions/cache/restore@v4
+        with:
+          path: data/news_alert.db
+          key: news-alert-db-none
+          restore-keys: |
+            news-alert-db-
       
       - name: 주식 분석 실행
         env:
@@ -110,11 +120,11 @@ jobs:
 
           # Gemini AI (기본 선택)
           # 2026-12-14: gemini-3-flash-preview 는 무료 한도가 하루 20번이라 gemini-3.8-flash 로 바꿈.
-          # gemini-2.5-flash 는 새 키에서 404(사용 불가)라 대체 모델도 gemini-3.5-flash 로 바꿈.
+          # gemini-2.5-flash 는 새 키에서 404(사용 불가)라 대체 모델은 gemini-3.6-flash (무료 하루 20번, 따로 셈).
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL || secrets.GEMINI_MODEL || 'gemini-3.8-flash' }}
-          GEMINI_MODEL_FALLBACK: ${{ vars.GEMINI_MODEL_FALLBACK || secrets.GEMINI_MODEL_FALLBACK || 'gemini-3.5-flash' }}
+          GEMINI_MODEL_FALLBACK: ${{ vars.GEMINI_MODEL_FALLBACK || secrets.GEMINI_MODEL_FALLBACK || 'gemini-3.6-flash' }}
           GEMINI_REQUEST_DELAY: '3.0'
           
           # AIHubMix (OPENAI_API_KEY보다 먼저 쓰이고 base_url을 자동으로 맞춤)
@@ -436,7 +446,9 @@ jobs:
           MORNING_BRIEF_PEERS: ${{ vars.MORNING_BRIEF_PEERS || secrets.MORNING_BRIEF_PEERS }}
           # 김용범호 · 자본시장 대전환 칸 (false 면 끔)
           MORNING_BRIEF_KIM: ${{ vars.MORNING_BRIEF_KIM || 'true' }}
-          MORNING_BRIEF_KIM_MODEL: ${{ vars.MORNING_BRIEF_KIM_MODEL }}
+          # 김용범호·미리캐피탈 요약은 분석 모델과 다른 모델로 (무료 한도를 나눠 씀)
+          MORNING_BRIEF_KIM_MODEL: ${{ vars.MORNING_BRIEF_KIM_MODEL || 'gemini/gemini-3.6-flash' }}
+          MORNING_BRIEF_MIRI: ${{ vars.MORNING_BRIEF_MIRI || 'true' }}
           # 텔레그램·디스코드에 짧은 브리핑 대신 전체 보고서를 받으려면 false
           TELEGRAM_MORNING_BRIEF: ${{ vars.TELEGRAM_MORNING_BRIEF || 'true' }}
           DISCORD_MORNING_BRIEF: ${{ vars.DISCORD_MORNING_BRIEF || 'true' }}

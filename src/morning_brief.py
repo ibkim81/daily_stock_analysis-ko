@@ -314,15 +314,49 @@ KIM_MAX_TOPICS = 3
 KIM_LOOKBACK_HOURS = 36
 
 
+def _digest_lines(headline: str, d: Dict[str, Any]) -> List[str]:
+    lines = ["", f"▶ **{headline}**"]
+    if d.get("summary"):
+        lines.append(f"　{d['summary']}")
+    for point in (d.get("points") or [])[:3]:
+        lines.append(f"　• {point}")
+    if d.get("impact"):
+        lines.append(f"　📈 {d['impact']}")
+    for a in (d.get("articles") or [])[:2]:
+        url = a.get("url") or ""
+        if url.startswith("http") and "news.google.com" not in url:
+            title = _link_text(a["title"] if len(a["title"]) <= 60 else a["title"][:59] + "…")
+            lines.append(f"　📰 [{a['source']}] [{title}](<{url}>)")
+    return lines
+
+
+def _saved_digests(nb, track_key: str, lookback_hours: int) -> Optional[List[Dict[str, Any]]]:
+    """뉴스 봇이 이미 만들어 둔 요약을 가져온다.
+
+    뉴스 봇이 12시간 안에 돈 기록이 없으면 None (그 요약은 믿을 수 없으니 직접 만든다).
+    12시간인 까닭: 밤 쉬는 시간(23~6시) 동안은 뉴스 봇이 돌지 않기 때문.
+    """
+    import time as _time
+
+    if not nb.DB_PATH.exists():
+        return None
+    store = nb.Store(nb.DB_PATH)
+    last = store.get_meta("last_track_ts")
+    if not last or _time.time() - float(last) > 12 * 3600:
+        return None
+    return store.recent_digests(track_key, lookback_hours)
+
+
 def build_track_section(
     track_key: str = "kim",
     max_topics: int = KIM_MAX_TOPICS,
     lookback_hours: int = KIM_LOOKBACK_HOURS,
 ) -> List[str]:
-    """최근 기사에서 특별 추적 주제(김용범호, 미리캐피탈 등) 소식을 주제별로 묶어 요약한다.
+    """특별 추적 주제(김용범호, 미리캐피탈 등) 칸.
 
-    기사 본문을 읽은 주제만 요약하고, 본문을 못 읽으면 제목과 링크만 적는다(추측 요약 금지).
-    실패하면 '확인 못 함' 한 줄만 돌려준다.
+    1) 30분마다 도는 뉴스 봇이 최근 만들어 둔 요약이 있으면 그것을 쓴다 (AI 호출 0번).
+    2) 뉴스 봇 기록이 없으면(예: 뉴스 봇을 안 돌리는 곳) 기사를 모아 AI 한 번 호출로 묶기+요약한다.
+    본문을 못 읽은 주제는 요약 없이 제목과 링크만 적는다(추측 요약 금지).
     """
     from datetime import timedelta, timezone
 
@@ -336,49 +370,34 @@ def build_track_section(
 
     lines = ["", f"**{track.label}**"]
     try:
+        saved = _saved_digests(nb, track.key, lookback_hours)
+        if saved is not None:
+            logger.info("[아침 브리핑] %s: 뉴스 봇이 만든 요약 %d건 재사용 (AI 호출 없음)", track.label, len(saved))
+            if not saved:
+                lines.append(f"　최근 {lookback_hours}시간 새 소식 없음")
+            for d in saved[:max_topics]:
+                lines += _digest_lines(d["headline"], d)
+            return lines
+
         cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
         items = nb.dedupe(nb.collect(list(track.feeds)))
         items = [
             it for it in items
             if track.keywords.search(it.title + " " + it.summary)
             and (it.published is None or it.published >= cutoff)
-        ]
+        ][: nb.MAX_TRACK_ITEMS]
         if not items:
             lines.append(f"　최근 {lookback_hours}시간 새 소식 없음")
             return lines
         for i, it in enumerate(items, 1):
             it.id = i
-        by_id = {it.id: it for it in items}
-        # 아침 브리핑은 하루 한 번이라 본 분석과 같은 모델(GEMINI_MODEL)로 더 꼼꼼히 요약
         model = os.getenv("MORNING_BRIEF_KIM_MODEL") or (
             f"gemini/{os.getenv('GEMINI_MODEL')}" if os.getenv("GEMINI_MODEL") else None
         )
-        clusters = nb.cluster_track(track, items, [], model=model)
-        shown = 0
-        for c in clusters:
-            members = [by_id[i] for i in c.get("ids", []) if i in by_id]
-            if not members:
-                continue
-            headline = c.get("headline") or members[0].title
-            articles = [nb.enrich(m) for m in members[:2]]
-            readable = [a for a in articles if a.get("full")]
-            summary = nb.summarize_track(track, headline, readable, model=model) if readable else {}
-            lines.append("")
-            lines.append(f"▶ **{headline}**")
-            if summary.get("summary"):
-                lines.append(f"　{summary['summary']}")
-            for point in (summary.get("points") or [])[:3]:
-                lines.append(f"　• {point}")
-            if summary.get("impact"):
-                lines.append(f"　📈 {summary['impact']}")
-            for a in articles[:2]:
-                if nb.is_direct_url(a.get("url")):
-                    title = _link_text(a["title"] if len(a["title"]) <= 60 else a["title"][:59] + "…")
-                    lines.append(f"　📰 [{a['source']}] [{title}](<{a['url']}>)")
-            shown += 1
-            if shown >= max_topics:
-                break
-        if not shown:
+        clusters = nb.analyze_track(track, items, [], model=model)
+        for c in clusters[:max_topics]:
+            lines += _digest_lines(c["headline"], c)
+        if not clusters:
             lines.append("　관련 소식 없음 (무관한 기사만 검색됨)")
     except Exception as exc:  # 수집·요약 실패해도 브리핑 전체는 보냄
         logger.warning("[아침 브리핑] %s 소식 만들기 실패: %s", track.label, exc)

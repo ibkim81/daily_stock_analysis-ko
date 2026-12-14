@@ -187,6 +187,13 @@ class Store:
             "CREATE TABLE IF NOT EXISTS sent (id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "track TEXT, title TEXT, ts REAL)"
         )
+        # 마지막으로 처리한 시각 등 작은 기록
+        self.db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+        # 김용범호·미리캐피탈 요약 보관 (아침 브리핑이 AI를 다시 부르지 않고 가져다 씀)
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS digest (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "track TEXT, headline TEXT, payload TEXT, ts REAL)"
+        )
         self.db.commit()
 
     def is_seen(self, k: str) -> bool:
@@ -210,7 +217,42 @@ class Store:
         return [r[0] for r in rows]
 
     def is_empty(self) -> bool:
+        """아직 초기화(첫 실행)를 안 했는지. 첫 실행 때 기사가 0건이었어도 초기화 기록이 남으면 False."""
+        if self.get_meta("last_track_ts"):
+            return False
         return self.db.execute("SELECT COUNT(*) FROM seen").fetchone()[0] == 0
+
+    def get_meta(self, k: str) -> Optional[str]:
+        row = self.db.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, k: str, v: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (k, v))
+        self.db.commit()
+
+    def add_digest(self, track: str, headline: str, payload: dict) -> None:
+        now = time.time()
+        self.db.execute(
+            "INSERT INTO digest (track, headline, payload, ts) VALUES (?, ?, ?, ?)",
+            (track, headline, json.dumps(payload, ensure_ascii=False), now),
+        )
+        self.db.execute("DELETE FROM digest WHERE ts < ?", (now - 7 * 86400,))
+        self.db.commit()
+
+    def recent_digests(self, track: str, hours: int) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT headline, payload, ts FROM digest WHERE track=? AND ts>? ORDER BY ts DESC",
+            (track, time.time() - hours * 3600),
+        ).fetchall()
+        out = []
+        for headline, payload, ts in rows:
+            try:
+                data = json.loads(payload)
+            except ValueError:
+                continue
+            data["headline"], data["ts"] = headline, ts
+            out.append(data)
+        return out
 
 
 # ---------------------------------------------------------------- 수집
@@ -272,13 +314,22 @@ def dedupe(items: list[Item]) -> list[Item]:
 
 # ---------------------------------------------------------------- LLM
 def _model_chain(model: Optional[str]) -> list[str]:
-    """먼저 쓸 모델 + 실패(과부하·한도 초과) 때 넘어갈 모델들. 중복은 뺀다."""
-    first = model or os.getenv("NEWS_ALERT_MODEL") or f"gemini/{os.getenv('GEMINI_MODEL', 'gemini-flash-lite-latest')}"
-    chain = [first]
-    chain += [m.strip() for m in (os.getenv("LITELLM_FALLBACK_MODELS") or "").split(",") if m.strip()]
-    if os.getenv("NEWS_ALERT_MODEL"):
-        chain.append(os.getenv("NEWS_ALERT_MODEL").strip())
-    chain.append("gemini/gemini-flash-lite-latest")
+    """먼저 쓸 모델 + 실패(과부하·한도 초과) 때 넘어갈 모델들. 중복은 뺀다.
+
+    무료 한도는 모델마다 따로 세므로, 일마다 쓰는 모델을 나눠 둔다.
+    - model 을 준 경우(아침 브리핑 등): 그 모델 → LITELLM_FALLBACK_MODELS → 가벼운 모델
+    - 안 준 경우(30분마다 도는 뉴스 봇): NEWS_ALERT_MODEL → NEWS_ALERT_FALLBACK_MODELS
+      (뉴스 봇이 아침 분석·브리핑용 모델의 한도를 쓰지 않게 가벼운 모델끼리만 넘어감)
+    """
+    def _split(value: Optional[str]) -> list[str]:
+        return [m.strip() for m in (value or "").split(",") if m.strip()]
+
+    lite = "gemini/gemini-3.5-flash-lite"  # 무료 하루 500번
+    if model:
+        chain = [model] + _split(os.getenv("LITELLM_FALLBACK_MODELS")) + [lite]
+    else:
+        first = os.getenv("NEWS_ALERT_MODEL") or "gemini/gemini-3.1-flash-lite"
+        chain = [first] + (_split(os.getenv("NEWS_ALERT_FALLBACK_MODELS")) or [lite])
     out: list[str] = []
     for m in chain:
         if m not in out:
@@ -398,6 +449,70 @@ def summarize_track(track: Track, headline: str, articles: list[dict], model: Op
 JSON으로만 답하라: {{"summary": "...", "points": ["..."], "impact": "...", "next": "..."}}"""
     data = llm_json(prompt, max_tokens=16000, model=model)
     return data if isinstance(data, dict) else {}
+
+
+def analyze_track(
+    track: Track,
+    items: list[Item],
+    already_sent: list[str],
+    model: Optional[str] = None,
+) -> list[dict]:
+    """한 주제의 새 기사들을 AI 한 번 호출로 '관련 기사 고르기 + 묶기 + 묶음별 요약'까지 한다.
+
+    (예전에는 묶기 1번 + 묶음마다 요약 1번씩이라 AI를 여러 번 불렀다.)
+    기사 본문은 미리 읽어 둔다(인터넷만 쓰고 AI 한도는 쓰지 않음). 본문을 못 읽은 기사만 있는 묶음은
+    요약하지 않고 제목·링크만 남긴다(추측 요약 금지).
+    돌려주는 값: [{"headline", "summary", "points", "impact", "next", "articles": [enrich 결과]}]
+    """
+    arts = {it.id: enrich(it) for it in items}
+    blocks = []
+    for it in items:
+        a = arts[it.id]
+        body = a["text"][:1500] if a["full"] else "(본문 없음 — 이 기사 내용은 요약에 쓰지 말 것)"
+        blocks.append(f"### id={it.id} [{it.source}] {it.title}\n{body}")
+    sent = "\n".join(f"- {t}" for t in already_sent) or "(없음)"
+    prompt = f"""너는 증권사 리서치센터 애널리스트다. 아래는 '{track.label}' 주제로 수집한 새 기사다.
+
+배경(기사로 확인된 사실): {track.background}
+
+할 일:
+1) {track.relevance}만 남긴다 (동명이인·무관한 기사는 버린다).
+2) 같은 사건/발표를 다룬 기사끼리 묶는다(cluster).
+3) 최근 이미 보낸 주제와 같은 사건이면서 새로운 내용이 없으면 버린다.
+4) 묶음마다 대표 제목(headline, 한국어, 40자 이내)과 기사 id(대표성 높은 순)를 적고, {track.focus}
+   - summary: 무슨 일이 있었는지 2문장
+   - points: 핵심 내용 3~5개 (각 1문장)
+   - impact: 주식시장·업종·투자자에게 의미 1~2문장 (과장 금지)
+   - next: 앞으로 지켜볼 일정/변수 1문장 (없으면 빈 문자열)
+   묶음 안 기사가 모두 '(본문 없음)'이면 summary·points·impact·next 는 비워 둔다.
+
+엄격한 규칙:
+- 요약은 기사 본문에 나온 내용만 쓴다. 본문에 없는 숫자·일정·인물·평가는 쓰지 않는다.
+- 정당명, 여당/야당, 소속 기관, 직함은 본문에 그대로 나온 경우에만 쓴다. 추측 금지.
+- 정부 위원회를 특정 정당의 기구로 표현하지 마라.
+
+최근 이미 보낸 주제:
+{sent}
+
+기사:
+{chr(10).join(blocks)}
+
+JSON으로만 답하라: {{"clusters": [{{"headline": "...", "ids": [번호], "summary": "...", "points": ["..."], "impact": "...", "next": "..."}}]}}"""
+    data = llm_json(prompt, model=model)
+    clusters = data.get("clusters", []) if isinstance(data, dict) else []
+    out = []
+    for c in clusters:
+        members = [arts[i] for i in c.get("ids", []) if i in arts]
+        if not members:
+            continue
+        if not any(m["full"] for m in members):
+            for k in ("summary", "points", "impact", "next"):
+                c[k] = [] if k == "points" else ""
+        members.sort(key=lambda a: not is_direct_url(a.get("url")))  # 원문 주소 있는 기사 먼저
+        c["articles"] = members
+        c["headline"] = c.get("headline") or members[0]["title"]
+        out.append(c)
+    return out
 
 
 def cluster_kim(items: list[Item], already_sent: list[str], model: Optional[str] = None) -> list[dict]:
@@ -551,45 +666,66 @@ def is_direct_url(url: Optional[str]) -> bool:
 
 
 # ---------------------------------------------------------------- 실행
+QUIET_HOURS = os.getenv("NEWS_ALERT_QUIET_HOURS", "23-6")   # 한국 시간, 이 시간대엔 쉼 ('' 이면 안 쉼)
+MIN_NEW_GENERAL = _env_int("NEWS_ALERT_MIN_NEW", 3)          # 새 일반 기사가 이보다 적으면 AI 안 부르고 모아 둠
+MAX_WAIT_HOURS = _env_int("NEWS_ALERT_MAX_WAIT_HOURS", 3)    # 그래도 이 시간 넘게 모았으면 처리
+MAX_TRACK_ITEMS = _env_int("NEWS_ALERT_MAX_TRACK_ITEMS", 8)  # 한 번에 AI에 넘길 주제 기사 수
+
+
+def in_quiet_hours(now_kst: datetime, spec: Optional[str] = None) -> bool:
+    spec = QUIET_HOURS if spec is None else spec
+    m = re.fullmatch(r"\s*(\d{1,2})\s*-\s*(\d{1,2})\s*", spec or "")
+    if not m:
+        return False
+    start, end = int(m.group(1)), int(m.group(2))
+    h = now_kst.hour
+    return start <= h < end if start < end else (h >= start or h < end)
+
+
+def _window_start(store: "Store", meta_key: str, now: datetime) -> datetime:
+    """기사를 볼 시작 시각: 기본 MAX_AGE_HOURS 전, 마지막 처리 뒤 쉬었다면 그때부터(최대 24시간)."""
+    start = now - timedelta(hours=MAX_AGE_HOURS)
+    last = store.get_meta(meta_key)
+    if last:
+        since_last = datetime.fromtimestamp(float(last), timezone.utc) - timedelta(hours=1)
+        start = min(start, since_last)
+    return max(start, now - timedelta(hours=24))
+
+
 def run_track(track: Track, items: list[Item], store: "Store", tg: "Telegram", dry_run: bool) -> None:
     if not items:
         return
-    for i, it in enumerate(items, 1):
+    # 새 것부터 MAX_TRACK_ITEMS 개만 이번에 처리 (나머지는 '안 본 것'으로 남겨 다음 실행 때)
+    items = sorted(items, key=lambda x: x.published or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    batch = items[:MAX_TRACK_ITEMS]
+    for i, it in enumerate(batch, 1):
         it.id = i
-    by_id = {it.id: it for it in items}
     try:
-        clusters = cluster_track(track, items, store.recent_sent(track.key, 72))
+        clusters = analyze_track(track, batch, store.recent_sent(track.key, 72))
     except Exception as e:  # noqa: BLE001
-        logger.error("%s 분류 실패(다음 실행 때 재시도): %s", track.label, e)
+        logger.error("%s 분석 실패(다음 실행 때 재시도): %s", track.label, e)
         return
-    failed: set[str] = set()
     for c in clusters:
-        members = [by_id[i] for i in c.get("ids", []) if i in by_id]
-        if not members:
-            continue
-        headline = c.get("headline") or members[0].title
-        members.sort(key=lambda x: x.via_gnews)  # 직접 링크(언론사 RSS) 우선
-        articles = [enrich(m) for m in members[:3]]
-        readable = [a for a in articles if a["full"]]
-        try:
-            # 본문을 하나도 못 읽었으면 추측 요약 대신 제목+링크만 보냄
-            s = summarize_track(track, headline, readable) if readable else {}
-        except Exception as e:  # noqa: BLE001
-            logger.error("요약 실패(다음 실행 때 재시도): %s", e)
-            failed.update(m.key for m in members)
-            continue
-        extra = [{"source": m.source, "title": m.title, "url": m.link if not m.via_gnews else None} for m in members[3:4]]
-        if tg.send(fmt_track(track, headline, s, articles + extra)):
+        headline = c["headline"]
+        if tg.send(fmt_track(track, headline, c, c["articles"][:4])):
             store.add_sent(track.key, headline)
+            store.add_digest(track.key, headline, {
+                k: c.get(k) for k in ("summary", "points", "impact", "next")
+            } | {"articles": [
+                {"source": a["source"], "title": a["title"], "url": a["url"]} for a in c["articles"][:3]
+            ]})
     if not dry_run:
-        store.mark_seen([it.key for it in items if it.key not in failed])
+        store.mark_seen([it.key for it in batch])
 
 
 def run_once(dry_run: bool, init_only: bool = False) -> None:
     store = Store(DB_PATH)
     tg = Telegram(dry_run)
     now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(hours=MAX_AGE_HOURS)
+
+    if not init_only and not dry_run and in_quiet_hours(now.astimezone(KST)):
+        logger.info("쉬는 시간(%s시, 한국 시간)이라 건너뜀 — 그동안 나온 기사는 다음 실행 때 모아서 봄", QUIET_HOURS)
+        return
 
     general = dedupe(collect(GENERAL_FEEDS))
     searched = {t.key: dedupe(collect(list(t.feeds))) for t in TRACKS}
@@ -598,11 +734,16 @@ def run_once(dry_run: bool, init_only: bool = False) -> None:
         # 첫 실행: 지금 있는 기사는 '본 것'으로만 기록해 폭탄 발송 방지
         all_items = general + [it for items in searched.values() for it in items]
         store.mark_seen([it.key for it in all_items])
+        store.set_meta("last_track_ts", str(now.timestamp()))
+        store.set_meta("last_general_ts", str(now.timestamp()))
         logger.info("초기화 완료: 기존 기사 %d건 기록", len(all_items))
         return
 
-    def fresh(it: Item) -> bool:
-        return not store.is_seen(it.key) and (it.published is None or it.published >= cutoff)
+    track_from = _window_start(store, "last_track_ts", now)
+    general_from = _window_start(store, "last_general_ts", now)
+
+    def fresh(it: Item, since: datetime) -> bool:
+        return not store.is_seen(it.key) and (it.published is None or it.published >= since)
 
     # 주제별 후보: 그 주제 검색 결과 + 일반 피드 중 제목에 키워드가 있는 기사.
     # 한 기사는 먼저 나온 주제 하나에만 넣는다.
@@ -610,48 +751,61 @@ def run_once(dry_run: bool, init_only: bool = False) -> None:
     per_track: dict[str, list[Item]] = {}
     for t in TRACKS:
         pool = dedupe(searched[t.key] + [it for it in general if t.keywords.search(it.title)])
-        cands = [it for it in pool if t.keywords.search(it.title + " " + it.summary) and fresh(it) and it.key not in taken]
+        cands = [
+            it for it in pool
+            if t.keywords.search(it.title + " " + it.summary) and fresh(it, track_from) and it.key not in taken
+        ]
         taken.update(it.key for it in cands)
         per_track[t.key] = cands
-    new_general = [it for it in general if fresh(it) and it.key not in taken]
+    new_general = [it for it in general if fresh(it, general_from) and it.key not in taken]
     logger.info(
         "새 기사: 일반 %d건, %s",
         len(new_general),
         ", ".join(f"{t.label.split(' ', 1)[1]} 후보 {len(per_track[t.key])}건" for t in TRACKS),
     )
 
-    # ---- 특별 트랙: 김용범호, 미리캐피탈 (같은 중요도, 메시지는 따로)
+    # ---- 특별 트랙: 김용범호, 미리캐피탈 (같은 중요도, 메시지는 따로, 새 소식 있으면 바로)
     for t in TRACKS:
         run_track(t, per_track[t.key], store, tg, dry_run)
+    if not dry_run:
+        store.set_meta("last_track_ts", str(now.timestamp()))
 
-    # ---- 일반 트랙
-    if new_general:
-        cand = new_general[:250]
-        for i, it in enumerate(cand, 1):
-            it.id = i
-        by_id = {it.id: it for it in cand}
-        try:
-            picks = select_general(cand, store.recent_sent("general", 24))
-        except Exception as e:  # noqa: BLE001
-            logger.error("주요기사 선별 실패: %s", e)
-            return
-        for p in picks:
-            it = by_id.get(int(p.get("id", -1)))
-            if not it:
-                continue
-            url = it.link
-            if it.via_gnews:
-                found = resolve_via_search(it)
-                url = (found or {}).get("url") or ""
-            if not is_direct_url(url):
-                logger.info("원문 주소를 찾지 못해 건너뜀: %s", it.title)
-                continue
-            ko_title = p.get("ko_title") or it.title
-            if tg.send(fmt_general(it.source, ko_title, it.title, url), preview_url=url):
-                store.add_sent("general", ko_title)
-            time.sleep(1)
-        if not dry_run:
-            store.mark_seen([it.key for it in cand])
+    # ---- 일반 트랙: 새 기사가 적으면 AI를 부르지 않고 다음 실행까지 모아 둠
+    if not new_general:
+        return
+    last_general = float(store.get_meta("last_general_ts") or 0)
+    waited_hours = (now.timestamp() - last_general) / 3600
+    if len(new_general) < MIN_NEW_GENERAL and waited_hours < MAX_WAIT_HOURS:
+        logger.info("새 일반 기사 %d건뿐이라 AI를 부르지 않고 다음 실행까지 모아 둠", len(new_general))
+        return
+
+    cand = new_general[:250]
+    for i, it in enumerate(cand, 1):
+        it.id = i
+    by_id = {it.id: it for it in cand}
+    try:
+        picks = select_general(cand, store.recent_sent("general", 24))
+    except Exception as e:  # noqa: BLE001
+        logger.error("주요기사 선별 실패(다음 실행 때 재시도): %s", e)
+        return
+    for p in picks:
+        it = by_id.get(int(p.get("id", -1)))
+        if not it:
+            continue
+        url = it.link
+        if it.via_gnews:
+            found = resolve_via_search(it)
+            url = (found or {}).get("url") or ""
+        if not is_direct_url(url):
+            logger.info("원문 주소를 찾지 못해 건너뜀: %s", it.title)
+            continue
+        ko_title = p.get("ko_title") or it.title
+        if tg.send(fmt_general(it.source, ko_title, it.title, url), preview_url=url):
+            store.add_sent("general", ko_title)
+        time.sleep(1)
+    if not dry_run:
+        store.mark_seen([it.key for it in cand])
+        store.set_meta("last_general_ts", str(now.timestamp()))
 
 
 def main() -> None:
