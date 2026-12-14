@@ -24,7 +24,7 @@ GitHub Actions는 이 PC의 `.env` 파일을 읽지 않아요. `.env`는 비밀�
 
 | 이름 | 넣을 값 |
 |---|---|
-| `STOCK_LIST` | `005930.KS,000660.KS,029460.KS,180640.KS,066570.KS` |
+| `STOCK_LIST` | `005930.KS,000660.KS,029460.KS,180640.KS,066570.KS,383220.KS,007700.KS` |
 | `MORNING_BRIEF_PEERS` | 아래 상자 안의 한 줄 그대로 |
 | `GEMINI_MODEL` | `gemini-3.8-flash` |
 | `LITELLM_FALLBACK_MODELS` | `gemini/gemini-3.6-flash,gemini/gemini-3-flash-preview` |
@@ -32,10 +32,12 @@ GitHub Actions는 이 PC의 `.env` 파일을 읽지 않아요. `.env`는 비밀�
 | `NEWS_ALERT_ON_ACTIONS` | 뉴스 알림을 Actions에서 돌릴 때만 `true` (아래 4번 참고). 안 넣으면 Actions에서는 안 돌아요. |
 | `MARKET_REVIEW_ENABLED` | `false` (시장 전체 긴 리뷰는 빼고, 내 종목·김용범호 위주 아침 브리핑만) |
 
-`MORNING_BRIEF_PEERS` 값 (한진칼·LG전자의 미국 짝꿍):
+`MORNING_BRIEF_PEERS` 값 (한진칼·LG전자·F&F·F&F홀딩스의 미국 짝꿍):
 ```
-180640.KS=DAL|델타항공|미국 대형 항공사 (한진칼은 대한항공 지주회사);066570.KS=WHR|월풀|미국 대표 가전 업체
+180640.KS=DAL|델타항공|미국 대형 항공사 (한진칼은 대한항공 지주회사);066570.KS=WHR|월풀|미국 대표 가전 업체;383220.KS=NKE|나이키|미국 대표 스포츠·패션 브랜드 (F&F는 MLB·디스커버리 의류);007700.KS=NKE|나이키|미국 대표 스포츠·패션 브랜드 (F&F홀딩스는 F&F 지주회사)
 ```
+
+관심종목 (7개): 삼성전자, SK하이닉스, 케이씨, 한진칼, LG전자, F&F, F&F홀딩스
 
 관심종목을 바꿀 때는 이제 `.env`가 아니라 여기 `STOCK_LIST` 값을 고치면 돼요(이 PC에서 직접 돌릴 때는 계속 `.env`).
 
@@ -66,7 +68,7 @@ GitHub Actions는 이 PC의 `.env` 파일을 읽지 않아요. `.env`는 비밀�
 
 | 일 | 모델 | 무료 한도 (하루 / 분당) | 하루 예상 사용 |
 |---|---|---|---|
-| 종목 분석 (평일 아침) | `gemini-3.8-flash` → 막히면 `gemini-3.6-flash` → `gemini-3-flash-preview` | 각 20 / 5 | 약 5~15번 |
+| 종목 분석 (평일 아침, 7종목) | `gemini-3.8-flash` → 막히면 `gemini-3.6-flash` → `gemini-3-flash-preview` | 각 20 / 5 | 약 7~21번 (20번을 넘으면 다음 모델로) |
 | 아침 브리핑 김용범호·미리캐피탈 칸 | 뉴스 알림이 만든 요약 재사용 (없으면 `gemini-3.6-flash` 2번) | 20 / 5 | 0~2번 |
 | 뉴스 알림 (06~23시, 30분마다) | `gemini-3.1-flash-lite` → 막히면 `gemini-3.5-flash-lite` | 각 500 / 15 | 많아야 약 100번 |
 
