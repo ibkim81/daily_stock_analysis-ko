@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [修复] Telegram 旧版 Markdown 不再转义 `]`、`(`、`)`，避免消息中显示多余的反斜杠。
 - [改进] 每日分析工作流内置默认自选股与备用模型，未配置 Repository Variables 时也可直接运行；已有 Variables 仍优先。
 - [改进] 晨间简报每只自选股可配置多个美股对标并显示平均涨跌幅；`MORNING_BRIEF_PEERS` 支持同一股票重复填写，原有单个对标写法保持兼容。
 - [chore] 移除本分支不使用的工作流：auto-tag、create-release、desktop-release、network-smoke、pr-review、stale；保留每日分析、CI 与 Docker 发布工作流。

@@ -173,3 +173,15 @@ def test_several_peers_show_each_change_and_average(monkeypatch):
     assert f"존슨 {mb.NA}" in line and "(냉각 업체)" in line
     assert "평균" not in mb._peer_line(peers["066570.KS"][:1], lambda s: 1.0)
     assert mb.NA in mb._peer_line((), lambda s: 1.0)
+
+
+def test_bracket_title_survives_telegram_markdown():
+    """굵은 글씨 안에서는 \\[ 가 그대로 보이므로 대괄호는 굵은 글씨 밖에 있어야 한다."""
+    import inspect
+
+    from src import morning_brief as mb
+    from src.notification_sender.telegram_sender import TelegramSender
+
+    assert "🌅 [**아침 브리핑**]" in inspect.getsource(mb)
+    sender = TelegramSender.__new__(TelegramSender)
+    assert sender._convert_to_telegram_markdown("🌅 [**아침 브리핑**] 12/16(수)") == "🌅 \\[*아침 브리핑*] 12/16(수)"

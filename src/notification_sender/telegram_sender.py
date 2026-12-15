@@ -399,8 +399,8 @@ class TelegramSender:
         result = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', _save_link, result)
 
         # Step 2: escape remaining special chars
-        for char in ['[', ']', '(', ')']:
-            result = result.replace(char, f'\\{char}')
+        # Legacy Markdown only unescapes _ * ` [ ; a backslash before ] ( ) would be shown to the reader.
+        result = result.replace('[', '\\[')
 
         # Step 3: restore links
         for i, link in enumerate(_links):

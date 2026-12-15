@@ -244,13 +244,13 @@ def test_breaking_goes_now_and_the_rest_waits_for_the_bundle(offline, monkeypatc
     feeds["general"] = [_item("수출 통계 발표")]
     feeds["watch"] = [_item("긴급 F&F 인수 확정")]
     nb.run_once(dry_run=False)
-    assert len(sent) == 1 and "속보" in sent[0] and "인수 확정" in sent[0] and "수출 통계" not in sent[0]
+    assert len(sent) == 1 and "[속보]" in sent[0] and "인수 확정" in sent[0] and "수출 통계" not in sent[0]
     assert "F&amp;F  60,900원" in sent[0] and "케이씨" not in sent[0]  # 시세는 속보에 나온 종목만
     nb.run_once(dry_run=False)
     assert len(sent) == 1  # 아직 3시간이 안 됨
     store.set_meta("last_brief_ts", str(datetime.now(timezone.utc).timestamp() - 3 * 3600 - 1))
     nb.run_once(dry_run=False)
-    assert len(sent) == 2 and "뉴스 모음" in sent[1] and "수출 통계" in sent[1] and "케이씨" in sent[1]
+    assert len(sent) == 2 and "[뉴스 모음]" in sent[1] and "수출 통계" in sent[1] and "케이씨" in sent[1]
 
 
 def test_big_price_moves_alert_once_per_step_and_only_in_session(offline, monkeypatch):

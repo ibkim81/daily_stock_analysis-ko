@@ -839,7 +839,7 @@ def fmt_topic(d: dict) -> str:
 
 
 def compose(
-    rows: list[dict], now_kst: datetime, quotes: str = "", title: str = "🗞 <b>뉴스 모음</b>"
+    rows: list[dict], now_kst: datetime, quotes: str = "", title: str = "🗞 <b>[뉴스 모음]</b>"
 ) -> list[tuple[str, list[int]]]:
     """보낼 소식을 한 통으로 묶는다. 한 통에 안 들어갈 때만 소식 단위로 나눈다.
 
@@ -1047,7 +1047,7 @@ def flush(store: "Store", tg: "Telegram", now: datetime, quotes: list[dict]) -> 
         # 시세는 속보에 나온 종목만
         names = {d["stock"] for d in breaking if d["track"] == "watch"} | {q["name"] for q, _ in moves}
         prices = fmt_quotes([q for q in quotes if q["name"] in names])
-        if deliver(compose(breaking, now_kst, prices, title="🚨 <b>속보</b>"), "속보"):
+        if deliver(compose(breaking, now_kst, prices, title="🚨 <b>[속보]</b>"), "속보"):
             for q, mark in moves:
                 store.set_meta(f"move:{q['code']}", mark)
         else:

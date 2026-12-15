@@ -305,3 +305,9 @@ AI Studio의 모델별 무료 한도(하루/분당)에 맞춰 일마다 모델�
 
 - 파일: `.github/workflows/00-daily-analysis.yml` (`DEFAULT_STOCK_LIST`, 예비 AI 모델 기본값)
 - 왜: 관심종목이 바뀔 때마다 Variables 탭에 손으로 넣어야 했어요. 이제 파일에 들어 있어서 코드를 올리면 같이 반영돼요. Variables에 값이 있으면 예전처럼 그 값이 먼저예요.
+
+## 37. 메시지 제목에 [ ] 붙이기
+
+- `src/morning_brief.py`, `news_alert/bot.py`: 🌅 [아침 브리핑], 🗞 [뉴스 모음], 🚨 [속보]
+- 왜: 휴대폰 알림에서 바로 구분되게 해 달라고 하셔서요.
+- `src/notification_sender/telegram_sender.py`: 괄호 앞에 `\` 기호가 보일 수 있던 원본 문제를 고쳤어요(텔레그램 Markdown은 `_ * [`와 백틱만 `\` 처리).

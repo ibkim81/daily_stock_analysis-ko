@@ -316,7 +316,7 @@ def build_morning_brief(
     base_day = kospi.index[-1].date() if kospi is not None and len(kospi) else None
     base_text = f"{base_day.month}/{base_day.day} 종가 기준" if base_day else f"기준일 {NA}"
     lines.append(
-        f"🌅 **아침 브리핑** {now.month}/{now.day}({WEEKDAY_KO[now.weekday()]}) · {base_text}"
+        f"🌅 [**아침 브리핑**] {now.month}/{now.day}({WEEKDAY_KO[now.weekday()]}) · {base_text}"
     )
 
     # 1) 오늘 자세
