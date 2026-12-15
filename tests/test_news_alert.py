@@ -37,6 +37,7 @@ def offline(monkeypatch, tmp_path):
     """수집·AI·발송을 가짜로 바꾼 환경."""
     monkeypatch.setattr(nb, "DB_PATH", tmp_path / "news.db")
     monkeypatch.setattr(nb, "QUIET_HOURS", "")
+    monkeypatch.setattr(nb, "BRIEF_HOURS", 0)  # 묶음을 기다리지 않고 바로 (간격은 따로 시험)
     feeds = {"general": [], "kim": [], "miri": [], "watch": []}
     monkeypatch.setattr(nb, "fetch_quotes", lambda store: [
         {"code": "383220.KS", "name": "F&F", "price": 60900.0, "pct": -7.16, "currency": "KRW", "when": "12/15 종가"},
@@ -51,7 +52,7 @@ def offline(monkeypatch, tmp_path):
 
     def fake_select(items, sent):
         calls["select"] += 1
-        return [{"id": items[0].id, "importance": 9, "ko_title": items[0].title}]
+        return [{"id": items[0].id, "importance": 10 if "긴급" in items[0].title else 7, "ko_title": items[0].title}]
 
     def fake_analyze(track, items, sent, model=None):
         calls["analyze"].append((track.key, [it.title for it in items]))
@@ -60,7 +61,8 @@ def offline(monkeypatch, tmp_path):
                  "next": "", "articles": [art]}]
 
     def fake_watch(items, quotes, sent):
-        return [{"id": it.id, "importance": 9, "stock": "F&F", "title": it.title} for it in items]
+        return [{"id": it.id, "importance": 9 if "긴급" in it.title else 7, "stock": "F&F", "title": it.title}
+                for it in items]
 
     monkeypatch.setattr(nb, "select_watch", fake_watch)
     monkeypatch.setattr(nb, "select_general", fake_select)
@@ -82,6 +84,7 @@ def test_first_run_only_records(offline):
 
 def test_few_general_items_are_held_then_processed(offline, monkeypatch):
     feeds, calls, sent = offline
+    monkeypatch.setattr(nb, "MIN_NEW_GENERAL", 3)
     nb.run_once(dry_run=False)  # 초기화
     feeds["general"] = [_item("환율 급등"), _item("금리 동결")]  # 3건 미만
     nb.run_once(dry_run=False)
@@ -100,8 +103,8 @@ def test_tracks_are_separate_one_ai_call_each_and_saved_for_brief(offline):
     feeds["general"] = [_item(f"금리 기사 {i}") for i in range(3)]
     sent.clear()
     nb.run_once(dry_run=False)
-    assert len(sent) == 1  # 주요기사까지 모두 한 통으로
-    assert "주요기사" in sent[0]
+    assert len(sent) == 2  # 김용범호·미리캐피탈은 속보 한 통, 주요기사는 모음 한 통
+    assert "속보" in sent[0] and "주요기사" in sent[1] and "속보" not in sent[1]
     assert [k for k, _ in calls["analyze"]] == ["kim", "miri"]  # 주제마다 AI 1번
     assert any("김용범호" in t for t in sent) and any("미리캐피탈 동향" in t for t in sent)
     store = nb.Store(nb.DB_PATH)
@@ -171,17 +174,25 @@ def test_compose_splits_only_between_items_and_keeps_every_id():
     assert [i for _, ids in out for i in ids] == list(range(30))
 
 
-def test_one_workflow_runs_exactly_one_job_per_schedule():
+def test_github_runs_only_the_morning_brief():
     import yaml
 
     wf_dir = nb.ROOT / ".github" / "workflows"
     assert not (wf_dir / "news-alert.yml").exists()
     wf = yaml.safe_load((wf_dir / "00-daily-analysis.yml").read_text(encoding="utf-8"))
-    crons = [c["cron"] for c in wf[True]["schedule"]]
-    morning = "0 23 * * 0-4"
-    assert crons.count(morning) == 1
-    assert f"github.event.schedule == '{morning}'" in wf["jobs"]["analyze"]["if"]
-    assert f"github.event.schedule != '{morning}'" in wf["jobs"]["news"]["if"]
+    assert [c["cron"] for c in wf[True]["schedule"]] == ["0 23 * * 0-4"]
+    assert list(wf["jobs"]) == ["analyze"]
+
+
+def test_morning_collect_takes_overnight_news_but_longer_for_tracked_topics(offline):
+    feeds, calls, sent = offline
+    feeds["general"] = [_item("밤사이 금리 결정", hours_ago=5), _item("어제 낮 기사", hours_ago=15)]
+    feeds["watch"] = [_item("F&F 어제 낮 소식", hours_ago=15)]
+    feeds["kim"] = [_item("자본시장대전환위, 어제 낮 발표", hours_ago=30)]
+    nb.run_once(dry_run=False, collect_only=True)
+    store = nb.Store(nb.DB_PATH)
+    assert [d["title"] for d in store.outbox("general")] == ["밤사이 금리 결정"]
+    assert store.outbox("watch") == [] and len(store.outbox("kim")) == 1 and sent == []
 
 
 def test_watchlist_prices_and_news_are_in_the_same_message(offline):
@@ -221,3 +232,66 @@ def test_quotes_fall_back_to_yahoo_and_never_invent(monkeypatch, tmp_path):
     q = nb.fetch_quotes(store)
     assert q[0]["name"] == "삼성전자" and q[0]["price"] == 172000.0
     assert q[1] == {"code": "AAPL", "name": "AAPL", "price": None}
+
+
+def test_breaking_goes_now_and_the_rest_waits_for_the_bundle(offline, monkeypatch):
+    feeds, calls, sent = offline
+    monkeypatch.setattr(nb, "BRIEF_HOURS", 3)
+    nb.run_once(dry_run=False)
+    store = nb.Store(nb.DB_PATH)
+    store.set_meta("last_brief_ts", str(datetime.now(timezone.utc).timestamp()))
+    sent.clear()
+    feeds["general"] = [_item("수출 통계 발표")]
+    feeds["watch"] = [_item("긴급 F&F 인수 확정")]
+    nb.run_once(dry_run=False)
+    assert len(sent) == 1 and "속보" in sent[0] and "인수 확정" in sent[0] and "수출 통계" not in sent[0]
+    assert "F&amp;F  60,900원" in sent[0] and "케이씨" not in sent[0]  # 시세는 속보에 나온 종목만
+    nb.run_once(dry_run=False)
+    assert len(sent) == 1  # 아직 3시간이 안 됨
+    store.set_meta("last_brief_ts", str(datetime.now(timezone.utc).timestamp() - 3 * 3600 - 1))
+    nb.run_once(dry_run=False)
+    assert len(sent) == 2 and "뉴스 모음" in sent[1] and "수출 통계" in sent[1] and "케이씨" in sent[1]
+
+
+def test_big_price_moves_alert_once_per_step_and_only_in_session(offline, monkeypatch):
+    feeds, calls, sent = offline
+    quote = {"code": "383220.KS", "name": "F&F", "price": 60900.0, "pct": -4.9, "currency": "KRW",
+             "when": "12/15 10:00", "open": True}
+    monkeypatch.setattr(nb, "fetch_quotes", lambda store: [dict(quote)])
+    nb.run_once(dry_run=False)
+    sent.clear()
+    for pct, is_open, total in ((-4.9, True, 0), (-5.1, True, 1), (-7.0, True, 1), (-10.2, True, 2),
+                                (-6.0, True, 2), (5.5, True, 3), (16.0, False, 3)):
+        quote.update(pct=pct, open=is_open)
+        nb.run_once(dry_run=False)
+        assert len(sent) == total, pct
+    assert all("속보" in t and "F&amp;F" in t for t in sent)
+
+
+def test_bundle_keeps_only_the_most_important_general_news(offline, monkeypatch):
+    feeds, calls, sent = offline
+    monkeypatch.setattr(nb, "MAX_BRIEF_GENERAL", 2)
+    nb.run_once(dry_run=False)
+    sent.clear()
+    store = nb.Store(nb.DB_PATH)
+    for n, score in enumerate((7, 8, 7, 8)):
+        store.add_outbox("general", {"source": "매경", "title": f"기사{n}", "orig_title": "", "importance": score,
+                                     "url": f"https://example.com/{n}"})
+    nb.run_once(dry_run=False)
+    assert "기사1" in sent[0] and "기사3" in sent[0] and "기사0" not in sent[0]
+    assert store.outbox() == []
+
+
+def test_holding_company_short_name_and_kim_company_news_go_to_watchlist(offline, monkeypatch):
+    feeds, calls, sent = offline
+    assert nb.title_names("메리츠금융지주") == ("메리츠금융지주", "메리츠금융")
+    assert nb.title_names("삼성전자") == ("삼성전자",) and nb.title_names("LG지주") == ("LG지주",)
+    monkeypatch.setattr(nb, "fetch_quotes", lambda store: [
+        {"code": "138040.KS", "name": "메리츠금융지주", "price": 119300.0, "pct": -3.48, "currency": "KRW", "when": ""}])
+    seen = []
+    monkeypatch.setattr(nb, "select_watch", lambda items, q, done: seen.extend(i.title for i in items) or [])
+    nb.run_once(dry_run=False)
+    feeds["kim"] = [_item("메리츠금융 김용범 부회장, 주주환원 확대"), _item("김용범 위원장, 메리츠금융 떠나 자대위 전념")]
+    nb.run_once(dry_run=False)
+    assert seen == ["메리츠금융 김용범 부회장, 주주환원 확대"]
+    assert calls["analyze"] == [("kim", ["김용범 위원장, 메리츠금융 떠나 자대위 전념"])]

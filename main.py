@@ -797,6 +797,13 @@ def _resolve_daily_market_context_target_date(
     )
 
 
+def _market_review_already_in_brief(pipeline: Any) -> bool:
+    if getattr(pipeline, "market_review_sent_in_brief", False) is not True:
+        return False
+    channels = pipeline.notifier.get_available_channels()
+    return bool(channels) and all(channel.value == "telegram" for channel in channels)
+
+
 def _market_review_report_text(review_result: Any) -> str:
     if review_result is None:
         return ""
@@ -1132,6 +1139,8 @@ def run_full_analysis(
         analysis_delay = getattr(config, 'analysis_delay', 0)
 
         # 2. 시장 전체 리뷰 실행(켜져 있고 개별 종목 전용 모드가 아닐 때)
+        # 텔레그램 아침 브리핑에 '시장 전체' 칸으로 이미 나갔고 다른 채널이 없으면 긴 리뷰를 따로 보내지 않는다.
+        send_market_review = not args.no_notify and not _market_review_already_in_brief(pipeline)
         if should_run_market_review:
             schedule_mode = bool(
                 getattr(args, 'schedule', False)
@@ -1167,7 +1176,7 @@ def run_full_analysis(
                 if (
                     market_context_generated_during_stock
                     and not merge_notification
-                    and not args.no_notify
+                    and send_market_review
                     and pipeline.notifier.is_available()
                 ):
                     if pipeline.notifier.send(
@@ -1191,7 +1200,7 @@ def run_full_analysis(
                     notifier=pipeline.notifier,
                     analyzer=pipeline.analyzer,
                     search_service=pipeline.search_service,
-                    send_notification=not args.no_notify,
+                    send_notification=send_market_review,
                     merge_notification=merge_notification,
                     override_region=market_review_region,
                     query_id=query_id,

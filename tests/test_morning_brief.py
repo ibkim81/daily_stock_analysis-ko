@@ -110,3 +110,66 @@ def test_kim_section_is_off_when_fetchers_are_replaced():
         include_kim=True, kim_section_builder=lambda: ["KIM"],
     )
     assert "KIM" in text
+
+
+MARKET_REVIEW = """# 🎯 시황 리뷰
+
+### 1. 시장 요약 📌
+
+2026년 12월 16일 한국 증시는 혼조로 마감했습니다. 주요 뉴스는 부재했습니다.
+
+### 2. 지수 동향 📈
+
+| 지수 | 종가 |
+
+### 4. 향후 전망 🔮
+
+당분간 혼조가 예상됩니다.
+
+### 5. 주요 리스크 요인 ⚠️
+
+- **환율**: 변동성 확대
+- **모멘텀 부재**: 주도 뉴스 없음
+
+### 6. 대응 전략 및 플랜 🎯
+
+- **스탠스**: 중립
+"""
+
+
+def test_market_section_is_short_and_drops_unsearched_news_claims():
+    from src.morning_brief import build_market_section
+
+    text = "\n".join(build_market_section(MARKET_REVIEW))
+    assert "시장 전체" in text and "한국 증시는 혼조로 마감" in text
+    assert "전망: 당분간 혼조" in text and "대응: 스탠스: 중립" in text and "위험: 환율: 변동성 확대" in text
+    assert "부재" not in text and "2026년" not in text and "| 지수" not in text
+    assert build_market_section(None) == [] and build_market_section("제목 없는 글") == []
+
+
+def test_long_review_is_not_sent_again_only_when_telegram_is_the_only_channel():
+    from types import SimpleNamespace as NS
+
+    import main
+
+    def pipe(sent, *channels):
+        return NS(market_review_sent_in_brief=sent,
+                  notifier=NS(get_available_channels=lambda: [NS(value=c) for c in channels]))
+
+    assert main._market_review_already_in_brief(pipe(True, "telegram"))
+    assert not main._market_review_already_in_brief(pipe(False, "telegram"))
+    assert not main._market_review_already_in_brief(pipe(True, "telegram", "email"))
+
+
+def test_several_peers_show_each_change_and_average(monkeypatch):
+    from src import morning_brief as mb
+
+    monkeypatch.setenv("MORNING_BRIEF_PEERS", "066570.KS=VRT|버티브|냉각 업체;066570.KS=NVT|엔벤트;066570.KS=JCI|존슨")
+    peers = mb._load_peers()
+    assert [p.symbol for p in peers["066570.KS"]] == ["VRT", "NVT", "JCI"]  # 기본값을 바꿈
+    assert len(peers["005930.KS"]) == 3  # 적지 않은 종목은 기본값
+    line = mb._peer_line(peers["066570.KS"], {"VRT": 2.0, "NVT": -1.0, "JCI": None}.get)
+    assert "평균 +0.50%" in line and "버티브 +2.00% · 엔벤트 -1.00%" in line
+    assert f"존슨 {mb.NA}" in line and "(냉각 업체)" in line
+    assert "평균" not in mb._peer_line(peers["066570.KS"][:1], lambda s: 1.0)
+    assert mb.NA in mb._peer_line((), lambda s: 1.0)

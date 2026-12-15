@@ -2081,7 +2081,11 @@ class StockAnalysisPipeline:
             current_query_id = getattr(self, "query_id", None)
             if isinstance(current_query_id, str) and current_query_id.strip():
                 get_context_kwargs["current_query_id"] = current_query_id
-            return service.get_context(**get_context_kwargs)
+            context = service.get_context(**get_context_kwargs)
+            if context is not None:
+                # 아침 브리핑의 '시장 전체' 칸이 같은 리뷰를 다시 만들지 않고 쓰도록 기억해 둔다.
+                self._market_context_for_brief = context
+            return context
         except Exception as exc:
             logger.warning("시장 전체 상황 컨텍스트 불러오기 실패, 종목 분석은 계속: %s", exc, exc_info=True)
             return None
@@ -3802,7 +3806,11 @@ class StockAnalysisPipeline:
         from src import morning_brief
 
         try:
-            brief = morning_brief.build_morning_brief(results)
+            market_context = getattr(self, "_market_context_for_brief", None)
+            brief = morning_brief.build_morning_brief(
+                results,
+                market_report=getattr(market_context, "full_report", None),
+            )
         except Exception as e:
             logger.error("아침 한 장 브리핑 만들기 실패, 전체 리포트로 대신 발송: %s", e)
             return None
@@ -4110,6 +4118,7 @@ class StockAnalysisPipeline:
                                     from src import morning_brief
 
                                     morning_brief.mark_news_delivered(brief)
+                                    self.market_review_sent_in_brief = "🌏 시장 전체" in brief
                                 return sent
                             if use_image:
                                 return self.notifier._send_telegram_photo(image_bytes)

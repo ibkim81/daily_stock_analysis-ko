@@ -7,7 +7,7 @@
 
 1. 오늘 자세: 코스피·코스닥·나스닥이 35일 평균 위면 단기 ✓, 120일 평균 위면 스윙 ✓
 2. 지난밤 미국: S&P500·나스닥·필라델피아 반도체 지수의 마지막 거래일 등락률
-3. 종목마다 세 줄: 결론 / 오늘 볼 가격(20일 평균, 최근 20일 최고가) / 미국 짝꿍 등락률
+3. 종목마다 세 줄: 결론 / 오늘 볼 가격(20일 평균, 최근 20일 최고가) / 미국 짝꿍들 등락률과 평균
    + 근거 뉴스 한 건(제목과 링크)
 
 숫자는 모두 Yahoo Finance에서 실제로 받아 온 값만 쓴다. 받지 못한 값은
@@ -50,16 +50,35 @@ PRICE_WINDOW = 20
 class Peer:
     symbol: str
     name: str
-    reason: str
+    reason: str = ""
 
 
-# 종목 → 미국 같은 업종 짝꿍. MORNING_BRIEF_PEERS 환경변수로 덮어쓸 수 있다.
-# 형식: "005930.KS=MU|마이크론|메모리 반도체 경쟁사;005380.KS=GM|GM|미국 대형 완성차"
-DEFAULT_PEERS: Dict[str, Peer] = {
-    "005930.KS": Peer("MU", "마이크론", "같은 메모리 반도체, D램·낸드 경쟁사"),
-    "000660.KS": Peer("MU", "마이크론", "같은 D램·HBM 메모리 업체"),
-    "005380.KS": Peer("GM", "GM", "미국 대형 완성차 업체"),
-    "029460.KS": Peer("AMAT", "어플라이드머티어리얼즈", "미국 반도체 장비 대표주"),
+# 종목 → 미국 같은 업종 짝꿍들. 사업이 비슷한 회사 중 최근 1년 주간 등락이 더 비슷했던 곳으로 골랐다(2026-12-15).
+# MORNING_BRIEF_PEERS 환경변수에 적은 종목은 그 내용으로 바뀐다(같은 종목을 여러 번 적으면 짝꿍이 여러 개).
+_MEMORY = "메모리·저장장치 업체"
+_GOLF = "테일러메이드와 경쟁하는 골프 업체 2곳 + 의류 대표, 주가는 따로 움직이는 편"
+DEFAULT_PEERS: Dict[str, Tuple[Peer, ...]] = {
+    "005930.KS": (Peer("MU", "마이크론", _MEMORY), Peer("SNDK", "샌디스크"), Peer("WDC", "웨스턴디지털")),
+    "000660.KS": (Peer("MU", "마이크론", _MEMORY), Peer("SNDK", "샌디스크"), Peer("WDC", "웨스턴디지털")),
+    "005380.KS": (Peer("GM", "GM", "미국 대형 완성차 업체"),),
+    "029460.KS": (
+        Peer("ENTG", "인테그리스", "반도체 장비·소재 업체"),
+        Peer("LRCX", "램리서치"),
+        Peer("AMAT", "어플라이드머티어리얼즈"),
+    ),
+    "066570.KS": (
+        Peer("VRT", "버티브", "AI 데이터센터 냉각·공조 업체"),
+        Peer("NVT", "엔벤트"),
+        Peer("JCI", "존슨콘트롤즈"),
+    ),
+    "138040.KS": (Peer("AIG", "AIG", "미국 보험사"), Peer("HIG", "하트퍼드"), Peer("MET", "메트라이프")),
+    "180640.KS": (
+        Peer("DAL", "델타항공", "미국 대형 항공사, 주가는 따로 움직이는 편"),
+        Peer("UAL", "유나이티드항공"),
+        Peer("AAL", "아메리칸항공"),
+    ),
+    "383220.KS": (Peer("CALY", "캘러웨이골프", _GOLF), Peer("GOLF", "아쿠쉬네트(타이틀리스트)"), Peer("NKE", "나이키")),
+    "007700.KS": (Peer("CALY", "캘러웨이골프", _GOLF), Peer("GOLF", "아쿠쉬네트(타이틀리스트)"), Peer("NKE", "나이키")),
 }
 
 # 뉴스 제목에서 우선 고를 영어 키워드 (Yahoo 뉴스가 영어라서)
@@ -150,17 +169,31 @@ def _safe(fetch: Callable[[], Any], what: str):
         return None
 
 
-def _load_peers() -> Dict[str, Peer]:
-    peers = dict(DEFAULT_PEERS)
+def _load_peers() -> Dict[str, Tuple[Peer, ...]]:
+    custom: Dict[str, Tuple[Peer, ...]] = {}
     raw = os.getenv("MORNING_BRIEF_PEERS", "").strip()
     for item in filter(None, (part.strip() for part in raw.split(";"))):
         try:
             code, rest = item.split("=", 1)
             symbol, name, reason = (rest.split("|") + ["", ""])[:3]
-            peers[code.strip().upper()] = Peer(symbol.strip(), name.strip() or symbol.strip(), reason.strip())
+            peer = Peer(symbol.strip(), name.strip() or symbol.strip(), reason.strip())
+            key = code.strip().upper()
+            custom[key] = custom.get(key, ()) + (peer,)
         except ValueError:
             logger.warning("[아침 브리핑] MORNING_BRIEF_PEERS 항목 형식이 잘못됨: %s", item)
-    return peers
+    return {**DEFAULT_PEERS, **custom}
+
+
+def _peer_line(peers: Sequence[Peer], change_pct: Callable[[str], Optional[float]]) -> str:
+    """짝꿍 등락률 한 줄. 둘 이상 받았으면 평균도 적는다."""
+    if not peers:
+        return f"　짝꿍: {NA} (짝꿍이 정해지지 않은 종목)"
+    changes = [(peer, change_pct(peer.symbol)) for peer in peers]
+    known = [pct for _, pct in changes if pct is not None]
+    average = f" 평균 {_fmt_pct(sum(known) / len(known))}" if len(known) >= 2 else ""
+    each = " · ".join(f"{peer.name} {_fmt_pct(pct)}" for peer, pct in changes)
+    reason = next((peer.reason for peer in peers if peer.reason), "")
+    return f"　짝꿍{average}: {each}" + (f" ({reason})" if reason else "")
 
 
 _NUMBER_RE = re.compile(r"\d")
@@ -209,6 +242,48 @@ def _pick_news(code: str, items: Sequence[Dict[str, Any]]) -> Optional[Tuple[str
 
 
 # ---------------------------------------------------------------------------
+# 시장 전체 칸 (시장 전체 리뷰를 짧게)
+# ---------------------------------------------------------------------------
+# (브리핑에 적을 이름, 리뷰의 소제목에서 찾을 말, 최대 글자 수)
+_MARKET_PARTS = (
+    ("", ("시장 요약", "시황 요약"), 260),
+    ("🔮 전망", ("전망",), 220),
+    ("🎯 대응", ("대응", "전략"), 160),
+    ("⚠️ 위험", ("리스크", "위험"), 200),
+)
+# 뉴스 검색 키가 없으면 리뷰가 '주요 뉴스가 없다'고 쓰는데, 실제로는 못 찾아본 것이라 싣지 않는다.
+_NO_NEWS_RE = re.compile(r"(뉴스|촉매|모멘텀|재료).{0,25}(부재|없)")
+
+
+def build_market_section(report: Optional[str]) -> List[str]:
+    """시장 전체 리뷰(긴 글)에서 요약·전망·대응·위험만 뽑는다. AI 호출 없음. 뽑을 것이 없으면 빈 목록."""
+    sections = re.findall(r"^#{2,4}\s+(.+?)\s*\n(.*?)(?=^#{1,4}\s|\Z)", report or "", flags=re.M | re.S)
+    lines: List[str] = []
+    used = set()
+    for label, words, limit in _MARKET_PARTS:
+        for i, (title, body) in enumerate(sections):
+            if i in used or not body.strip() or not any(w in title for w in words):
+                continue
+            used.add(i)
+            text = ""
+            for raw in re.split(r"\n+|(?<=[.!?])\s+", body):
+                sentence = re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", raw).replace("**", "").strip()
+                # 리뷰는 만든 날짜를 적는데 아침에는 전 거래일 종가이므로 날짜를 뺀다(기준일은 머리말에 있음)
+                sentence = re.sub(r"\d{4}년\s*\d{1,2}월\s*\d{1,2}일(?:\s*기준)?\s*", "", sentence)
+                if not sentence or sentence.startswith(("|", ">", "---")) or _NO_NEWS_RE.search(sentence):
+                    continue
+                if text and len(text) + len(sentence) > limit:
+                    break
+                sep = " " if not text or text.endswith((".", "!", "?")) else " / "
+                text = (text + sep + sentence).strip()
+            if text:
+                text = _link_text(text if len(text) <= limit + 80 else text[: limit + 79] + "…")
+                lines.append(f"　{label}: {text}" if label else f"　{text}")
+            break
+    return ["", "**🌏 시장 전체**", *lines] if lines else []
+
+
+# ---------------------------------------------------------------------------
 # 메시지 만들기
 # ---------------------------------------------------------------------------
 
@@ -220,6 +295,7 @@ def build_morning_brief(
     news_fetcher: NewsFetcher = _yf_news,
     include_kim: Optional[bool] = None,
     kim_section_builder: Optional[Callable[[], List[str]]] = None,
+    market_report: Optional[str] = None,
 ) -> str:
     if include_kim is None:
         # 테스트처럼 데이터 함수를 바꿔 끼운 경우에는 인터넷이 필요한 김용범호 섹션을 끔
@@ -260,6 +336,9 @@ def build_morning_brief(
     us_day_text = f"({us_day.month}/{us_day.day})" if us_day else ""
     lines.append(f"**지난밤 미국**{us_day_text} " + " · ".join(us_parts))
 
+    # 시장 전체 리뷰를 켠 경우에만 (MARKET_REVIEW_ENABLED)
+    lines.extend(build_market_section(market_report))
+
     # 3) 내 종목
     peers = _load_peers()
     for result in results:
@@ -280,12 +359,7 @@ def build_morning_brief(
             high20 = float(h["High"].iloc[-PRICE_WINDOW:].max())
         lines.append(f"　볼 가격: 20일 평균 {_fmt_won(ma20)} · 20일 최고 {_fmt_won(high20)}")
 
-        peer = peers.get(code)
-        if peer:
-            pct, _ = _last_change_pct(hist(peer.symbol))
-            lines.append(f"　짝꿍: {peer.name} {_fmt_pct(pct)} ({peer.reason})")
-        else:
-            lines.append(f"　짝꿍: {NA} (짝꿍이 정해지지 않은 종목)")
+        lines.append(_peer_line(peers.get(code, ()), lambda symbol: _last_change_pct(hist(symbol))[0]))
 
         news = _safe(lambda: news_fetcher(code), f"{code} 뉴스") if code else None
         picked = _pick_news(code, news or [])
@@ -416,7 +490,10 @@ def build_news_section() -> List[str]:
         if not nb.DB_PATH.exists():
             return []
         store = nb.Store(nb.DB_PATH)
-        watch, rows = store.outbox("watch")[:NEWS_MAX_ITEMS], store.outbox("general")[:NEWS_MAX_ITEMS]
+        watch, rows = (
+            sorted(store.outbox(track), key=lambda d: -d.get("importance", 0))[:NEWS_MAX_ITEMS]
+            for track in ("watch", "general")
+        )
     except Exception as exc:
         logger.warning("[아침 브리핑] 주요기사 불러오기 실패: %s", exc)
         return []
@@ -442,6 +519,7 @@ def mark_news_delivered(sent_text: str) -> None:
             d["id"] for d in store.outbox()
             if (d.get("url") or d["headline"]) in sent_text
         ])
+        store.set_meta("last_brief_ts", str(datetime.now().timestamp()))  # 낮 모음은 지금부터 몇 시간 뒤에
     except Exception as exc:  # 지우기에 실패해도 브리핑 발송 결과에는 영향 없음
         logger.warning("[아침 브리핑] 보낸 소식 기록 실패: %s", exc)
 

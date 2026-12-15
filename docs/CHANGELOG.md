@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-- [改进] 将新闻提醒工作流并入 00-daily-analysis.yml：晨间简报包含夜间要闻，其余时段将自选股行情、自选股新闻与其他新消息合并为一条 Telegram 消息；发送失败的消息保留至下次重试；移除 news-alert.yml，`NEWS_ALERT_ON_ACTIONS` 默认启用，设为 false 可暂停。
+- [改进] 每日分析工作流内置默认自选股与备用模型，未配置 Repository Variables 时也可直接运行；已有 Variables 仍优先。
+- [改进] 晨间简报每只自选股可配置多个美股对标并显示平均涨跌幅；`MORNING_BRIEF_PEERS` 支持同一股票重复填写，原有单个对标写法保持兼容。
+- [chore] 移除本分支不使用的工作流：auto-tag、create-release、desktop-release、network-smoke、pr-review、stale；保留每日分析、CI 与 Docker 发布工作流。
+- [新功能] 新闻提醒（news_alert，本机计划任务运行）区分快讯与汇总：重大新闻、重点追踪主题及自选股盘中大幅波动即时推送，其余消息默认每 3 小时汇总一次。
+- [改进] 启用大盘复盘时，晨间简报新增精简的“市场整体”段落；仅配置 Telegram 且简报已包含该段落时，不再单独推送完整复盘。每日分析工作流默认超时由 30 分钟调整为 90 分钟。
+- [改进] GitHub Actions 仅保留工作日晨间简报，并在简报中加入夜间要闻；移除 news-alert.yml 及 `NEWS_ALERT_ON_ACTIONS`，盘中新闻提醒改由本机计划任务运行，发送失败的消息保留至下次重试。
 - [修复] 自选及其他无关配置保存不再被已有 LLM 渠道或模型错误阻断，模型相关修改仍校验完整依赖；仅更新自选时保留运行时单例与容器环境覆盖，并补齐增删、删空和校验回归。凡本次保存会启用 Agent 路径的，同样校验完整模型依赖：切到 LiteLLM Agent 后端（`AGENT_BACKEND` / `AGENT_GENERATION_BACKEND` 解析为 litellm）、开启 Agent 分析（`AGENT_MODE=true`）、或配置了非 `all` 的 `AGENT_SKILLS`——后两者走普通分析的 Agent 分支，自带 `LLMToolAdapter`，不受 `AGENT_BACKEND` 决定。仅关闭 `AGENT_MODE`、将 `AGENT_SKILLS` 设为 `all` 或空值、以及无关键保存仍不受 LLM 配置影响；显式保存或导入已退役的 `codex_app_server` 仍被拒绝。
 - [改进] 移除实验性 Codex App Server 问股后端及专属探针、取消与启动链；旧配置明确提示退役并可主动修正，保留默认 LiteLLM、会话接受事务及独立 Codex CLI 报告。
 - [修复] Agent 状态面板在缺少可用主模型时显示中英文配置指引，保留技术错误码；配置指南明确区分已移除后端与历史 Gate 记录。
