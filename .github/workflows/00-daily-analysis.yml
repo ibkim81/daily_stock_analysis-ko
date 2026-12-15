@@ -1,9 +1,13 @@
 name: 매일 주식 분석
 
 on:
-  # 정해진 시간에 자동 실행 - 한국 시간 평일 오전 8시 (UTC로는 전날 23:00)
+  # 브리핑 하나로 통합: 평일 아침 8시는 종목 분석까지 담은 아침 브리핑(analyze),
+  # 나머지 시간은 새 소식만 한 통으로 묶은 뉴스 브리핑(news). GitHub 서버에서 돌아 PC가 꺼져 있어도 됨.
+  # 주의: 아침 cron 문구를 바꾸면 아래 두 작업의 if 조건도 같이 바꿔야 함.
   schedule:
-    - cron: '0 23 * * 0-4'     # UTC 일~목 23:00 = 한국 시간 월~금 08:00
+    - cron: '0 23 * * 0-4'            # 아침 브리핑: 한국 시간 월~금 08:00
+    - cron: '7,37 0-13,21,22 * * *'   # 뉴스 브리핑: 한국 시간 06~07시, 09~22시 (GitHub 사정에 따라 늦거나 건너뜀)
+    - cron: '37 23 * * *'             # 뉴스 브리핑: 한국 시간 08:37
   
   # 수동 실행 (Actions 탭의 Run workflow 버튼)
   workflow_dispatch:
@@ -17,6 +21,7 @@ on:
           - full          # 전체 분석 (관심종목 + 시장 전체 리뷰)
           - market-only   # 시장 전체 리뷰만
           - stocks-only   # 관심종목 분석만
+          - news          # 뉴스 브리핑만 (종목 분석 없음, 빠름)
       force_run:
         description: '강제 실행 (거래일 확인 건너뛰기)'
         required: false
@@ -30,6 +35,9 @@ concurrency:
 
 jobs:
   analyze:
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 23 * * 0-4')
+      || (github.event_name == 'workflow_dispatch' && inputs.mode != 'news')
     runs-on: ubuntu-latest
     # STOCK_LIST를 같은 이름의 Environment variables에 잘못 넣은 경우도 읽을 수 있게 둔 설정이에요.
     # 권장 위치는 Settings -> Secrets and variables -> Actions -> Repository variables 입니다.
@@ -60,16 +68,28 @@ jobs:
         run: |
           mkdir -p data logs reports
 
-      # 뉴스 알림 워크플로가 만들어 둔 김용범호·미리캐피탈 요약을 아침 브리핑이 재사용 (AI 호출 절약).
-      # 뉴스 알림을 Actions에서 안 돌리면 기록이 없고, 그때는 브리핑이 직접 요약해요.
-      - name: 뉴스 알림 기록 불러오기 (있으면)
+      # 뉴스 브리핑(news 작업)과 같은 기록을 이어 써서, 같은 소식이 두 번 가지 않게 함
+      - name: 보낸 소식 기록 불러오기
         uses: actions/cache/restore@v4
         with:
           path: data/news_alert.db
-          key: news-alert-db-none
+          key: news-alert-db-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             news-alert-db-
-      
+
+      # 밤사이 뉴스를 골라 두기만 하고, 보내는 것은 아래 아침 브리핑이 함. 실패해도 종목 분석은 계속함
+      - name: 밤사이 뉴스 모으기
+        continue-on-error: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NEWS_ALERT_MODEL: ${{ vars.NEWS_ALERT_MODEL || 'gemini/gemini-3.1-flash-lite' }}
+          NEWS_ALERT_FALLBACK_MODELS: ${{ vars.NEWS_ALERT_FALLBACK_MODELS || 'gemini/gemini-3.5-flash-lite' }}
+          NEWS_ALERT_MAX_PER_RUN: ${{ vars.NEWS_ALERT_MAX_PER_RUN || '5' }}
+          NEWS_ALERT_MIN_SCORE: ${{ vars.NEWS_ALERT_MIN_SCORE || '7' }}
+          STOCK_LIST: ${{ vars.STOCK_LIST || secrets.STOCK_LIST || '005930.KS,000660.KS' }}
+          TAVILY_API_KEYS: ${{ secrets.TAVILY_API_KEYS }}
+        run: python -m news_alert --collect-only
+
       - name: 주식 분석 실행
         env:
           # ==========================================
@@ -586,6 +606,13 @@ jobs:
             python main.py $FORCE_RUN_ARG
           fi
       
+      - name: 보낸 소식 기록 저장
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/news_alert.db
+          key: news-alert-db-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: 분석 보고서 올리기
         uses: actions/upload-artifact@v6
         if: always()
@@ -614,3 +641,62 @@ jobs:
             echo "📜 최근 실행 기록 (마지막 30줄):"
             tail -30 logs/stock_analysis_*.log 2>/dev/null || echo "실행 기록 없음"
           fi
+
+  news:
+    # 일정 실행을 잠시 멈추려면 Variables에 NEWS_ALERT_ON_ACTIONS=false
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule != '0 23 * * 0-4' && vars.NEWS_ALERT_ON_ACTIONS != 'false')
+      || (github.event_name == 'workflow_dispatch' && inputs.mode == 'news')
+    runs-on: ubuntu-latest
+    environment: STOCK_LIST   # analyze 작업과 같은 곳의 Secrets를 읽기 위함
+    timeout-minutes: 15
+    steps:
+      - name: 코드 내려받기
+        uses: actions/checkout@v5
+
+      - name: Python 환경 준비
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: 필요한 패키지만 설치 (전체 설치보다 빠름)
+        run: pip install feedparser requests python-dotenv beautifulsoup4 "litellm>=1.80.10,!=1.82.7,!=1.82.8,<1.99.0"
+
+      # 기록이 없으면 첫 실행은 연결 확인 메시지만 보내고 지금 기사는 '본 것'으로 기록함(옛 기사 폭탄 방지)
+      - name: 보낸 소식 기록 불러오기
+        uses: actions/cache/restore@v4
+        with:
+          path: data/news_alert.db
+          key: news-alert-db-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            news-alert-db-
+
+      - name: 뉴스 브리핑 보내기
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NEWS_ALERT_MODEL: ${{ vars.NEWS_ALERT_MODEL || 'gemini/gemini-3.1-flash-lite' }}
+          NEWS_ALERT_FALLBACK_MODELS: ${{ vars.NEWS_ALERT_FALLBACK_MODELS || 'gemini/gemini-3.5-flash-lite' }}
+          NEWS_ALERT_MAX_PER_RUN: ${{ vars.NEWS_ALERT_MAX_PER_RUN || '5' }}
+          NEWS_ALERT_MIN_SCORE: ${{ vars.NEWS_ALERT_MIN_SCORE || '7' }}
+          STOCK_LIST: ${{ vars.STOCK_LIST || secrets.STOCK_LIST || '005930.KS,000660.KS' }}
+          TAVILY_API_KEYS: ${{ secrets.TAVILY_API_KEYS }}
+          NEWS_ALERT_QUIET_HOURS: ${{ vars.NEWS_ALERT_QUIET_HOURS || '23-6' }}
+          NEWS_ALERT_MIN_NEW: ${{ vars.NEWS_ALERT_MIN_NEW || '3' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          for name in GEMINI_API_KEY TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Secrets에 $name 값이 없어요. ACTIONS_SETUP.md 1번을 보고 넣어 주세요."
+              exit 1
+            fi
+          done
+          mkdir -p data logs
+          python -m news_alert
+
+      - name: 보낸 소식 기록 저장
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/news_alert.db
+          key: news-alert-db-${{ github.run_id }}-${{ github.run_attempt }}

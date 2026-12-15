@@ -2,10 +2,13 @@
 """
 경제 주요기사 텔레그램 알림 봇
 
+새 소식은 실행마다 한 통으로 묶어 보냅니다(아침에는 src/morning_brief.py 브리핑에 담아서 보냄).
+
 1) 일반 트랙: 한국경제·매일경제·조선·중앙·동아·블룸버그 RSS에서 새 기사를 모아
-   LLM(Gemini)이 '시장에 중요한 기사'만 골라 [언론사] 제목 + 링크 형태로 보냅니다.
+   LLM(Gemini)이 '시장에 중요한 기사'만 골라 [언론사] 제목 + 링크 형태로 담습니다.
 2) 특별 트랙: 김용범 / 자본시장(주식시장) 대전환위원회 관련 기사는 따로 모아
-   같은 사건끼리 묶고, 기사 본문을 읽어 핵심 내용을 요약해 별도 메시지로 보냅니다.
+   같은 사건끼리 묶고, 기사 본문을 읽어 핵심 내용을 요약해 칸을 나눠 담습니다.
+3) 관심종목(STOCK_LIST): 보낼 때마다 시세를 맨 위에 적고, 종목 관련 새 기사를 골라 담습니다.
 
 실행:
     python -m news_alert --dry-run      # 텔레그램 대신 콘솔 출력
@@ -194,6 +197,12 @@ class Store:
             "CREATE TABLE IF NOT EXISTS digest (id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "track TEXT, headline TEXT, payload TEXT, ts REAL)"
         )
+        # 보낼 소식함: 고르거나 요약한 소식을 넣어 두고, 텔레그램에 실제로 보낸 것만 지운다.
+        # (발송에 실패해도 잃어버리지 않고, 아침 브리핑과 낮 알림이 같은 목록을 나눠 쓴다)
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "track TEXT, payload TEXT, ts REAL)"
+        )
         self.db.commit()
 
     def is_seen(self, k: str) -> bool:
@@ -237,6 +246,31 @@ class Store:
             (track, headline, json.dumps(payload, ensure_ascii=False), now),
         )
         self.db.execute("DELETE FROM digest WHERE ts < ?", (now - 7 * 86400,))
+        self.db.commit()
+
+    def use_memory_copy(self) -> None:
+        """시험 실행용: 지금 기록을 메모리에 복사해 쓰고 실제 파일은 건드리지 않는다."""
+        mem = sqlite3.connect(":memory:")
+        self.db.backup(mem)
+        self.db.close()
+        self.db = mem
+
+    def add_outbox(self, track: str, payload: dict) -> None:
+        self.db.execute(
+            "INSERT INTO outbox (track, payload, ts) VALUES (?, ?, ?)",
+            (track, json.dumps(payload, ensure_ascii=False), time.time()),
+        )
+        self.db.commit()
+
+    def outbox(self, track: Optional[str] = None) -> list[dict]:
+        """아직 안 보낸 소식(오래된 순). 이틀 넘게 못 보낸 것은 버린다."""
+        self.db.execute("DELETE FROM outbox WHERE ts < ?", (time.time() - 48 * 3600,))
+        self.db.commit()
+        rows = self.db.execute("SELECT id, track, payload FROM outbox ORDER BY id").fetchall()
+        return [{**json.loads(p), "id": i, "track": t} for i, t, p in rows if track in (None, t)]
+
+    def clear_outbox(self, ids: list[int]) -> None:
+        self.db.executemany("DELETE FROM outbox WHERE id=?", [(i,) for i in ids])
         self.db.commit()
 
     def recent_digests(self, track: str, hours: int) -> list[dict]:
@@ -523,6 +557,126 @@ def summarize_kim(headline: str, articles: list[dict], model: Optional[str] = No
     return summarize_track(KIM_TRACK, headline, articles, model)
 
 
+# ---------------------------------------------------------------- 관심종목 (STOCK_LIST)
+def watchlist() -> list[str]:
+    return [c for c in re.split(r"[,\s]+", os.getenv("STOCK_LIST", "")) if c]
+
+
+def _quotes_naver(codes: list[str]) -> dict[str, dict]:
+    """국내 종목 시세를 한 번에. 한글 이름도 함께 온다."""
+    by_digits = {c.split(".")[0]: c for c in codes if re.fullmatch(r"\d{6}(\.K[SQ])?", c)}
+    if not by_digits:
+        return {}
+    r = requests.get(
+        "https://polling.finance.naver.com/api/realtime/domestic/stock/" + ",".join(by_digits),
+        headers=UA, timeout=10,
+    )
+    r.raise_for_status()
+    out = {}
+    for d in r.json().get("datas", []):
+        code = by_digits.get(d.get("itemCode"))
+        if not code:
+            continue
+        at = datetime.fromisoformat(d["localTradedAt"]).astimezone(KST)
+        is_open = d.get("marketStatus") == "OPEN"
+        out[code] = {
+            "name": d["stockName"],
+            "price": float(d["closePrice"].replace(",", "")),
+            "pct": float(d["fluctuationsRatio"].replace(",", "")),
+            "currency": "KRW",
+            "when": f"{at.month}/{at.day} " + (f"{at:%H:%M}" if is_open else "종가"),
+        }
+    return out
+
+
+def _quote_yahoo(code: str) -> dict:
+    """해외 종목, 또는 네이버가 막혔을 때."""
+    r = requests.get(
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{code}",
+        params={"range": "5d", "interval": "1d"}, headers=UA, timeout=10,
+    )
+    r.raise_for_status()
+    m = r.json()["chart"]["result"][0]["meta"]
+    at = datetime.fromtimestamp(m["regularMarketTime"], timezone.utc).astimezone(KST)
+    return {
+        "name": m.get("shortName") or code,
+        "price": float(m["regularMarketPrice"]),
+        "pct": float(m["regularMarketChangePercent"]),
+        "currency": m.get("currency") or "",
+        "when": f"{at.month}/{at.day} {at:%H:%M}",
+    }
+
+
+def fetch_quotes(store: "Store") -> list[dict]:
+    """관심종목 시세(STOCK_LIST 순서). 못 받은 종목은 price=None 으로 두고 지어내지 않는다."""
+    codes = watchlist()
+    found: dict[str, dict] = {}
+    try:
+        found = _quotes_naver(codes)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("네이버 시세 실패, Yahoo 로 대신함: %s", e)
+    out = []
+    for code in codes:
+        known_name = store.get_meta(f"name:{code}")
+        q = found.get(code)
+        if q:
+            store.set_meta(f"name:{code}", q["name"])
+        else:
+            try:
+                q = _quote_yahoo(code)
+                q["name"] = known_name or q["name"]
+            except Exception as e:  # noqa: BLE001
+                logger.warning("시세 실패 %s: %s", code, e)
+                q = {"name": known_name or code, "price": None}
+        out.append({"code": code, **q})
+    return out
+
+
+def fmt_quotes(quotes: list[dict]) -> str:
+    lines = []
+    for q in quotes:
+        name = html.escape(q["name"])
+        if q["price"] is None:
+            lines.append(f"⚪ {name}  시세 확인 못 함")
+            continue
+        mark = "🔺" if q["pct"] > 0 else "🔻" if q["pct"] < 0 else "▫️"
+        price = f"{q['price']:,.0f}원" if q["currency"] == "KRW" else f"{q['price']:,.2f} {q['currency']}"
+        lines.append(f"{mark} {name}  {price} ({q['pct']:+.2f}%) · {q['when']}")
+    return "\n".join(lines)
+
+
+def select_watch(items: list[Item], quotes: list[dict], already_sent: list[str]) -> list[dict]:
+    """관심종목 기사 중 그 종목 주주가 알아야 할 것만 AI 한 번으로 고른다."""
+    stocks = "\n".join(f"- {q['name']} ({q['code']})" for q in quotes)
+    sent = "\n".join(f"- {t}" for t in already_sent) or "(없음)"
+    lines = "\n".join(f"{it.id}. [{it.source}] {it.title}" for it in items)
+    prompt = f"""너는 아래 관심종목을 가진 개인 투자자를 위한 뉴스 큐레이터다.
+새 기사 제목 중 관심종목의 주가·실적·지분·사업에 실제로 영향을 줄 기사만 골라라.
+
+관심종목:
+{stocks}
+
+규칙:
+- 이름이 비슷한 다른 회사(예: 케이씨 ≠ 케이씨에스·케이씨텍·삼양케이씨아이) 기사는 버린다.
+- 홍보·신제품 행사·사회공헌·단순 시황 나열 기사는 버린다.
+- 같은 사건은 가장 좋은 기사 하나만. 최근 이미 보낸 기사와 같은 사건이면 버린다(새로운 큰 진전만 예외).
+- importance 1~10 점, {MIN_SCORE}점 이상만, 최대 {MAX_GENERAL_PER_RUN}개, 중요도 순.
+- stock: 위 목록에 적힌 종목 이름 그대로. title: 한국어면 원제 그대로, 외국어면 한국어로 번역.
+
+최근 이미 보낸 기사:
+{sent}
+
+새 기사:
+{lines}
+
+JSON으로만 답하라: {{"picks": [{{"id": 번호, "importance": 점수, "stock": "...", "title": "..."}}]}}"""
+    data = llm_json(prompt)
+    picks = data.get("picks", []) if isinstance(data, dict) else []
+    names = {q["name"] for q in quotes}
+    picks = [p for p in picks if int(p.get("importance", 0)) >= MIN_SCORE and p.get("stock") in names]
+    return picks[:MAX_GENERAL_PER_RUN]
+
+
 # ---------------------------------------------------------------- 본문/URL 보강
 def _tavily_client():
     keys = [k.strip() for k in (os.getenv("TAVILY_API_KEYS") or os.getenv("TAVILY_API_KEY") or "").split(",") if k.strip()]
@@ -597,7 +751,7 @@ class Telegram:
         self.chat_id = os.getenv("NEWS_ALERT_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID")
         self.thread_id = os.getenv("NEWS_ALERT_THREAD_ID")
         if not dry_run and not (self.token and self.chat_id):
-            raise SystemExit(".env에 TELEGRAM_BOT_TOKEN 과 TELEGRAM_CHAT_ID 를 설정하세요 (또는 --dry-run).")
+            raise SystemExit(".env(또는 GitHub Secrets)에 TELEGRAM_BOT_TOKEN 과 TELEGRAM_CHAT_ID 를 설정하세요 (또는 --dry-run).")
 
     def send(self, text_html: str, preview_url: Optional[str] = None) -> bool:
         if self.dry_run:
@@ -627,37 +781,79 @@ class Telegram:
         return False
 
 
-def fmt_general(source: str, ko_title: str, orig_title: str, url: str) -> str:
-    e = html.escape
-    msg = f"📰 <b>[{e(source)}]</b> {e(ko_title)}"
-    if source == "Bloomberg" and ko_title != orig_title:
-        msg += f"\n<i>{e(orig_title)}</i>"
-    return msg + f"\n{e(url)}"
+MESSAGE_LIMIT = 3900  # 텔레그램 한 통 최대 4096자보다 조금 작게
+GENERAL_LABEL = "📰 주요기사"
+WATCH_LABEL = "📊 관심종목"
+WATCH_NEWS_LABEL = "🗂 관심종목 새 소식"
 
 
-def fmt_track(track: Track, headline: str, s: dict, articles: list[dict]) -> str:
+def fmt_general(d: dict) -> str:
     e = html.escape
-    emoji, _, name = track.label.partition(" ")
-    parts = [f"{emoji} <b>[{e(name)}]</b>", f"<b>{e(headline)}</b>", ""]
-    if s.get("summary"):
-        parts += [e(s["summary"]), ""]
-    if s.get("points"):
-        parts.append("<b>핵심 내용</b>")
-        parts += [f"• {e(p)}" for p in s["points"]]
-        parts.append("")
-    if s.get("impact"):
-        parts.append(f"📈 <b>시장 영향</b>: {e(s['impact'])}")
-    if s.get("next"):
-        parts.append(f"👀 <b>체크 포인트</b>: {e(s['next'])}")
-    parts.append("")
-    parts.append("<b>관련 기사</b>")
-    for a in articles[:4]:
-        # 링크를 글자 뒤에 숨기면 텔레그램이 "Open this link?" 확인창을 띄우므로
-        # 실제 주소를 그대로 노출합니다(어디로 가는지 눈으로 확인 가능 + 바로 열림).
-        parts.append(f"- [{e(a['source'])}] {e(a['title'])}")
-        if is_direct_url(a.get("url")):
-            parts.append(f"  {e(a['url'])}")
-    return "\n".join(parts)
+    msg = f"• <b>[{e(d['source'])}]</b> {e(d['title'])}"
+    if d["source"] == "Bloomberg" and d["title"] != d["orig_title"]:
+        msg += f"\n<i>{e(d['orig_title'])}</i>"
+    return msg + f"\n{e(d['url'])}"
+
+
+def fmt_watch(d: dict) -> str:
+    e = html.escape
+    return f"• <b>{e(d['stock'])}</b> [{e(d['source'])}] {e(d['title'])}\n{e(d['url'])}"
+
+
+def fmt_topic(d: dict) -> str:
+    """김용범호·미리캐피탈 소식 하나. 너무 길면 핵심 내용을 뒤에서부터 줄인다."""
+    e = html.escape
+    points = list(d.get("points") or [])
+    while True:
+        parts = [f"▶ <b>{e(d['headline'])}</b>"]
+        if d.get("summary"):
+            parts.append(e(d["summary"]))
+        parts += [f"• {e(p)}" for p in points]
+        if d.get("impact"):
+            parts.append(f"📈 <b>시장 영향</b>: {e(d['impact'])}")
+        if d.get("next"):
+            parts.append(f"👀 <b>체크 포인트</b>: {e(d['next'])}")
+        for a in (d.get("articles") or [])[:3]:
+            # 링크를 글자 뒤에 숨기면 텔레그램이 "Open this link?" 확인창을 띄우므로 주소를 그대로 노출
+            parts.append(f"📰 [{e(a['source'])}] {e(a['title'])}")
+            if is_direct_url(a.get("url")):
+                parts.append(e(a["url"]))
+        text = "\n".join(parts)
+        if len(text) <= MESSAGE_LIMIT - 200 or not points:
+            return text
+        points.pop()
+
+
+def compose(rows: list[dict], now_kst: datetime, quotes: str = "") -> list[tuple[str, list[int]]]:
+    """보낼 소식을 한 통으로 묶는다. 한 통에 안 들어갈 때만 소식 단위로 나눈다.
+
+    quotes: 관심종목 시세 칸(첫 통 맨 위에 한 번만).
+
+    돌려주는 값: [(메시지, 그 안에 담긴 소식 id들)]
+    """
+    head = f"🗞 <b>경제 브리핑</b> {now_kst.month}/{now_kst.day}({'월화수목금토일'[now_kst.weekday()]}) {now_kst:%H:%M}"
+    sections = (
+        [("watch", WATCH_NEWS_LABEL, fmt_watch)]
+        + [(t.key, t.label, fmt_topic) for t in TRACKS]
+        + [("general", GENERAL_LABEL, fmt_general)]
+    )
+    out: list[tuple[str, list[int]]] = []
+    text, ids = head + (f"\n\n<b>{WATCH_LABEL}</b>\n{quotes}" if quotes else ""), []
+    for key, label, fmt in sections:
+        shown_label = False
+        for d in (r for r in rows if r["track"] == key):
+            block = fmt(d)
+            add = ("" if shown_label else f"\n\n<b>{html.escape(label)}</b>") + "\n\n" + block
+            if ids and len(text) + len(add) > MESSAGE_LIMIT:
+                out.append((text, ids))
+                text, ids = f"{head} (이어서)", []
+                add = f"\n\n<b>{html.escape(label)}</b>\n\n" + block
+            text += add
+            ids.append(d["id"])
+            shown_label = True
+    if ids:
+        out.append((text, ids))
+    return out
 
 
 def is_direct_url(url: Optional[str]) -> bool:
@@ -692,7 +888,8 @@ def _window_start(store: "Store", meta_key: str, now: datetime) -> datetime:
     return max(start, now - timedelta(hours=24))
 
 
-def run_track(track: Track, items: list[Item], store: "Store", tg: "Telegram", dry_run: bool) -> None:
+def run_track(track: Track, items: list[Item], store: "Store") -> None:
+    """새 기사를 묶고 요약해서 '보낼 소식함'에 넣는다."""
     if not items:
         return
     # 새 것부터 MAX_TRACK_ITEMS 개만 이번에 처리 (나머지는 '안 본 것'으로 남겨 다음 실행 때)
@@ -706,38 +903,122 @@ def run_track(track: Track, items: list[Item], store: "Store", tg: "Telegram", d
         logger.error("%s 분석 실패(다음 실행 때 재시도): %s", track.label, e)
         return
     for c in clusters:
-        headline = c["headline"]
-        if tg.send(fmt_track(track, headline, c, c["articles"][:4])):
-            store.add_sent(track.key, headline)
-            store.add_digest(track.key, headline, {
-                k: c.get(k) for k in ("summary", "points", "impact", "next")
-            } | {"articles": [
-                {"source": a["source"], "title": a["title"], "url": a["url"]} for a in c["articles"][:3]
-            ]})
-    if not dry_run:
-        store.mark_seen([it.key for it in batch])
+        payload = {k: c.get(k) for k in ("summary", "points", "impact", "next")} | {"articles": [
+            {"source": a["source"], "title": a["title"], "url": a["url"]} for a in c["articles"][:3]
+        ]}
+        store.add_outbox(track.key, {"headline": c["headline"], **payload})
+        store.add_digest(track.key, c["headline"], payload)
+        store.add_sent(track.key, c["headline"])
+    store.mark_seen([it.key for it in batch])
 
 
-def run_once(dry_run: bool, init_only: bool = False) -> None:
+def run_general(new_general: list[Item], store: "Store", now: datetime, hold_if_few: bool) -> None:
+    """일반 기사 중 중요한 것만 골라 '보낼 소식함'에 넣는다."""
+    if not new_general:
+        return
+    waited_hours = (now.timestamp() - float(store.get_meta("last_general_ts") or 0)) / 3600
+    if hold_if_few and len(new_general) < MIN_NEW_GENERAL and waited_hours < MAX_WAIT_HOURS:
+        logger.info("새 일반 기사 %d건뿐이라 AI를 부르지 않고 다음 실행까지 모아 둠", len(new_general))
+        return
+    cand = new_general[:250]
+    for i, it in enumerate(cand, 1):
+        it.id = i
+    by_id = {it.id: it for it in cand}
+    try:
+        picks = select_general(cand, store.recent_sent("general", 24))
+    except Exception as e:  # noqa: BLE001
+        logger.error("주요기사 선별 실패(다음 실행 때 재시도): %s", e)
+        return
+    for p in picks:
+        it = by_id.get(int(p.get("id", -1)))
+        if not it:
+            continue
+        url = it.link
+        if it.via_gnews:
+            url = (resolve_via_search(it) or {}).get("url") or ""
+        if not is_direct_url(url):
+            logger.info("원문 주소를 찾지 못해 건너뜀: %s", it.title)
+            continue
+        ko_title = p.get("ko_title") or it.title
+        store.add_outbox("general", {"source": it.source, "title": ko_title, "orig_title": it.title, "url": url})
+        store.add_sent("general", ko_title)
+    store.mark_seen([it.key for it in cand])
+    store.set_meta("last_general_ts", str(now.timestamp()))
+
+
+def run_watch(items: list[Item], quotes: list[dict], store: "Store") -> None:
+    """관심종목 기사 중 중요한 것만 골라 '보낼 소식함'에 넣는다."""
+    cand = [it for it in items if is_direct_url(it.link)][:80]
+    if not cand:
+        return
+    for i, it in enumerate(cand, 1):
+        it.id = i
+    by_id = {it.id: it for it in cand}
+    try:
+        picks = select_watch(cand, quotes, store.recent_sent("watch", 48))
+    except Exception as e:  # noqa: BLE001
+        logger.error("관심종목 기사 선별 실패(다음 실행 때 재시도): %s", e)
+        return
+    for p in picks:
+        it = by_id.get(int(p.get("id", -1)))
+        if not it:
+            continue
+        title = p.get("title") or it.title
+        store.add_outbox("watch", {"stock": p["stock"], "source": it.source, "title": title, "url": it.link})
+        store.add_sent("watch", title)
+    store.mark_seen([it.key for it in cand])
+
+
+def flush(store: "Store", tg: "Telegram", now: datetime, quotes: list[dict]) -> bool:
+    """보낼 소식함을 관심종목 시세와 함께 한 통으로 묶어 보낸다. 보낸 것만 지우므로 실패한 것은 다음 실행 때 다시 보낸다."""
+    rows = store.outbox()
+    if not rows:
+        logger.info("보낼 새 소식 없음")
+        return True
+    ok = True
+    for text, ids in compose(rows, now.astimezone(KST), fmt_quotes(quotes)):
+        if tg.send(text):
+            store.clear_outbox(ids)
+            logger.info("%s: 소식 %d건", "시험 출력" if tg.dry_run else "텔레그램 발송 완료", len(ids))
+        else:
+            ok = False
+    return ok
+
+
+def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False) -> bool:
+    """한 번 실행. collect_only 면 모으고 요약만 하고 보내지 않는다(아침 브리핑이 담아서 보냄).
+
+    돌려주는 값: 보내야 할 것을 모두 보냈으면 True.
+    """
     store = Store(DB_PATH)
-    tg = Telegram(dry_run)
+    if dry_run:
+        store.use_memory_copy()
+    tg = None if collect_only else Telegram(dry_run)
     now = datetime.now(timezone.utc)
 
-    if not init_only and not dry_run and in_quiet_hours(now.astimezone(KST)):
+    if not init_only and not dry_run and not collect_only and in_quiet_hours(now.astimezone(KST)):
         logger.info("쉬는 시간(%s시, 한국 시간)이라 건너뜀 — 그동안 나온 기사는 다음 실행 때 모아서 봄", QUIET_HOURS)
-        return
+        return True
 
     general = dedupe(collect(GENERAL_FEEDS))
     searched = {t.key: dedupe(collect(list(t.feeds))) for t in TRACKS}
+    quotes = fetch_quotes(store)
+    stock_names = [q["name"] for q in quotes if q["name"] != q["code"]]  # 이름을 모르면 검색하지 않음
+    stock_news = dedupe(collect([("", _bing(f'"{n}"', last_24h=True)) for n in stock_names])) if stock_names else []
 
-    if init_only or (store.is_empty() and not dry_run):
-        # 첫 실행: 지금 있는 기사는 '본 것'으로만 기록해 폭탄 발송 방지
-        all_items = general + [it for items in searched.values() for it in items]
+    if init_only or (store.is_empty() and not dry_run and not collect_only):
+        # 첫 실행: 지금 있는 기사는 '본 것'으로만 기록해 폭탄 발송 방지. 대신 연결 확인 메시지를 한 통 보냄
+        all_items = general + stock_news + [it for items in searched.values() for it in items]
+        if tg and not init_only and not tg.send(
+            "✅ <b>경제 브리핑 연결 완료</b>\n다음 실행부터 새 소식을 한 통으로 묶어 보내드려요."
+        ):
+            logger.error("연결 확인 메시지를 보내지 못함 — 토큰과 Chat ID 를 확인하세요")
+            return False
         store.mark_seen([it.key for it in all_items])
         store.set_meta("last_track_ts", str(now.timestamp()))
         store.set_meta("last_general_ts", str(now.timestamp()))
         logger.info("초기화 완료: 기존 기사 %d건 기록", len(all_items))
-        return
+        return True
 
     track_from = _window_start(store, "last_track_ts", now)
     general_from = _window_start(store, "last_general_ts", now)
@@ -757,55 +1038,30 @@ def run_once(dry_run: bool, init_only: bool = False) -> None:
         ]
         taken.update(it.key for it in cands)
         per_track[t.key] = cands
+    # 관심종목: 제목에 종목 이름이 있는 기사(종목 검색 결과 + 일반 피드)
+    new_watch = [
+        it for it in dedupe(stock_news + general)
+        if any(n in it.title for n in stock_names) and fresh(it, track_from) and it.key not in taken
+    ]
+    taken.update(it.key for it in new_watch)
     new_general = [it for it in general if fresh(it, general_from) and it.key not in taken]
     logger.info(
-        "새 기사: 일반 %d건, %s",
+        "새 기사: 일반 %d건, 관심종목 %d건, %s",
         len(new_general),
+        len(new_watch),
         ", ".join(f"{t.label.split(' ', 1)[1]} 후보 {len(per_track[t.key])}건" for t in TRACKS),
     )
 
-    # ---- 특별 트랙: 김용범호, 미리캐피탈 (같은 중요도, 메시지는 따로, 새 소식 있으면 바로)
     for t in TRACKS:
-        run_track(t, per_track[t.key], store, tg, dry_run)
-    if not dry_run:
-        store.set_meta("last_track_ts", str(now.timestamp()))
+        run_track(t, per_track[t.key], store)
+    run_watch(new_watch, quotes, store)
+    store.set_meta("last_track_ts", str(now.timestamp()))
+    run_general(new_general, store, now, hold_if_few=not collect_only)
 
-    # ---- 일반 트랙: 새 기사가 적으면 AI를 부르지 않고 다음 실행까지 모아 둠
-    if not new_general:
-        return
-    last_general = float(store.get_meta("last_general_ts") or 0)
-    waited_hours = (now.timestamp() - last_general) / 3600
-    if len(new_general) < MIN_NEW_GENERAL and waited_hours < MAX_WAIT_HOURS:
-        logger.info("새 일반 기사 %d건뿐이라 AI를 부르지 않고 다음 실행까지 모아 둠", len(new_general))
-        return
-
-    cand = new_general[:250]
-    for i, it in enumerate(cand, 1):
-        it.id = i
-    by_id = {it.id: it for it in cand}
-    try:
-        picks = select_general(cand, store.recent_sent("general", 24))
-    except Exception as e:  # noqa: BLE001
-        logger.error("주요기사 선별 실패(다음 실행 때 재시도): %s", e)
-        return
-    for p in picks:
-        it = by_id.get(int(p.get("id", -1)))
-        if not it:
-            continue
-        url = it.link
-        if it.via_gnews:
-            found = resolve_via_search(it)
-            url = (found or {}).get("url") or ""
-        if not is_direct_url(url):
-            logger.info("원문 주소를 찾지 못해 건너뜀: %s", it.title)
-            continue
-        ko_title = p.get("ko_title") or it.title
-        if tg.send(fmt_general(it.source, ko_title, it.title, url), preview_url=url):
-            store.add_sent("general", ko_title)
-        time.sleep(1)
-    if not dry_run:
-        store.mark_seen([it.key for it in cand])
-        store.set_meta("last_general_ts", str(now.timestamp()))
+    if collect_only:
+        logger.info("모으기만 함: 보낼 소식 %d건을 아침 브리핑에 넘김", len(store.outbox()))
+        return True
+    return flush(store, tg, now, quotes)
 
 
 def main() -> None:
@@ -813,6 +1069,7 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true", help="텔레그램 대신 콘솔에 출력 (기록도 남기지 않음)")
     ap.add_argument("--loop", type=int, default=0, help="N초마다 반복 실행")
     ap.add_argument("--init", action="store_true", help="현재 기사들을 본 것으로만 기록하고 종료")
+    ap.add_argument("--collect-only", action="store_true", help="모으고 요약만 하고 보내지 않음 (아침 브리핑용)")
     args = ap.parse_args()
 
     if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
@@ -833,13 +1090,16 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     while True:
+        ok = False
         try:
-            run_once(args.dry_run, init_only=args.init)
+            ok = run_once(args.dry_run, init_only=args.init, collect_only=args.collect_only)
         except SystemExit:
             raise
         except Exception:  # noqa: BLE001
             logger.exception("실행 중 오류")
         if not args.loop or args.init:
+            if not ok:  # GitHub Actions 에서 실패로 보이게
+                raise SystemExit(1)
             break
         time.sleep(args.loop)
 

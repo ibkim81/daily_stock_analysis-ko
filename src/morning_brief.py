@@ -405,12 +405,53 @@ def build_track_section(
     return lines
 
 
+NEWS_MAX_ITEMS = 10
+
+
+def build_news_section() -> List[str]:
+    """밤사이 관심종목 소식·주요기사 칸: 뉴스 봇이 골라 두고 아직 안 보낸 기사를 담는다. AI 호출 없음."""
+    try:
+        from news_alert import bot as nb
+
+        if not nb.DB_PATH.exists():
+            return []
+        store = nb.Store(nb.DB_PATH)
+        watch, rows = store.outbox("watch")[:NEWS_MAX_ITEMS], store.outbox("general")[:NEWS_MAX_ITEMS]
+    except Exception as exc:
+        logger.warning("[아침 브리핑] 주요기사 불러오기 실패: %s", exc)
+        return []
+    lines: List[str] = []
+    if watch:
+        lines += ["", "**🗂 밤사이 관심종목 소식**"]
+        lines += [f"　• {d['stock']} [{d['source']}] [{_link_text(d['title'])}](<{d['url']}>)" for d in watch]
+    if rows:
+        lines += ["", "**📰 밤사이 주요기사**"]
+        lines += [f"　• [{d['source']}] [{_link_text(d['title'])}](<{d['url']}>)" for d in rows]
+    return lines
+
+
+def mark_news_delivered(sent_text: str) -> None:
+    """브리핑에 실제로 담겨 나간 소식을 보낼 소식함에서 지운다(낮 알림이 또 보내지 않게)."""
+    try:
+        from news_alert import bot as nb
+
+        if not nb.DB_PATH.exists():
+            return
+        store = nb.Store(nb.DB_PATH)
+        store.clear_outbox([
+            d["id"] for d in store.outbox()
+            if (d.get("url") or d["headline"]) in sent_text
+        ])
+    except Exception as exc:  # 지우기에 실패해도 브리핑 발송 결과에는 영향 없음
+        logger.warning("[아침 브리핑] 보낸 소식 기록 실패: %s", exc)
+
+
 def build_kim_section(max_topics: int = KIM_MAX_TOPICS, lookback_hours: int = KIM_LOOKBACK_HOURS) -> List[str]:
-    """김용범호 칸 + 미리캐피탈 동향 칸 (같은 중요도, 칸은 따로)."""
+    """김용범호 칸 + 미리캐피탈 동향 칸 + 밤사이 관심종목 소식·주요기사 칸."""
     lines = build_track_section("kim", max_topics, lookback_hours)
     if os.getenv("MORNING_BRIEF_MIRI", "true").strip().lower() not in {"0", "false", "no", "off"}:
         lines += build_track_section("miri", max_topics, lookback_hours)
-    return lines
+    return lines + build_news_section()
 
 
 def kim_section_enabled() -> bool:

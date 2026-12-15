@@ -4105,7 +4105,12 @@ class StockAnalysisPipeline:
                             )
                             brief = self._build_telegram_morning_brief(results)
                             if brief:
-                                return self.notifier.send_to_telegram(brief)
+                                sent = self.notifier.send_to_telegram(brief)
+                                if sent:
+                                    from src import morning_brief
+
+                                    morning_brief.mark_news_delivered(brief)
+                                return sent
                             if use_image:
                                 return self.notifier._send_telegram_photo(image_bytes)
                             return self.notifier.send_to_telegram(report)
