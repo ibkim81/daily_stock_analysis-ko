@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [改进] 新闻提醒可识别标题仅写“삼성”/“Samsung”的三星电子新闻（排除关联公司），新增半导体投资与工厂检索，并在候选新闻过多时按媒体均衡分配。
 - [修复] Telegram 旧版 Markdown 不再转义 `]`、`(`、`)`，避免消息中显示多余的反斜杠。
 - [改进] 每日分析工作流内置默认自选股与备用模型，未配置 Repository Variables 时也可直接运行；已有 Variables 仍优先。
 - [改进] 晨间简报每只自选股可配置多个美股对标并显示平均涨跌幅；`MORNING_BRIEF_PEERS` 支持同一股票重复填写，原有单个对标写法保持兼容。

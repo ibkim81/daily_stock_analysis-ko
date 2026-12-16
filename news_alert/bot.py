@@ -30,6 +30,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
 from pathlib import Path
 from typing import Optional
 
@@ -596,11 +597,31 @@ def watchlist() -> list[str]:
 # 관심종목마다 꼭 챙길 주제(사용자가 관심 두는 이유). 종목 이름 검색은 한 번에 10여 건만 와서
 # 삼성전자처럼 기사가 많은 종목은 중요한 기사가 밀려난다. {종목코드: (검색어들, 제목에 있어야 할 낱말)}
 STOCK_TOPICS: dict[str, tuple[tuple[str, ...], re.Pattern]] = {
-    "005930.KS": (("삼성전자 HBM", "삼성전자 파운드리 수주"), re.compile(r"HBM|파운드리", re.I)),
+    "005930.KS": (
+        ("삼성전자 HBM", "삼성전자 파운드리 수주", "삼성전자 반도체 투자", "삼성전자 반도체 공장"),
+        re.compile(r"HBM|파운드리", re.I),
+    ),
     "000660.KS": (("SK하이닉스 HBM",), re.compile(r"HBM", re.I)),
     "066570.KS": (("LG전자 데이터센터 냉각", "LG전자 액침냉각"), re.compile(r"냉각|액침|공조|HVAC", re.I)),
     "383220.KS": (("F&F 테일러메이드",), re.compile(r"테일러메이드")),
     "007700.KS": (("F&F홀딩스 저PBR",), re.compile(r"PBR", re.I)),
+}
+
+
+# 제목에 종목 이름이 그대로 없어도 그 종목 이야기로 볼 표현. {종목코드: 정규식}
+# 삼성전자는 제목에 '삼성'·'Samsung'으로만 나오는 일이 많다. 계열사와 야구단 등은 빼고,
+# 한국어 '삼성'은 전자 사업 낱말이 제목에 함께 있을 때만 후보로 넣는다(마지막 판단은 AI).
+_SAMSUNG = (
+    r"삼성(?!\s*(?:생명|화재|증권|카드|물산|SDI|SDS|전기|중공업|바이오|에피스|E&A|엔지니어링|자산|액티브|운용|선물|제약|공조|"
+    r"출판|웰스토리|벤처|서울병원|병원|의료원|라이온즈|야구|배구|농구|썬더스|블루윙즈|동|역))"
+)
+_SAMSUNG_WORDS = r"(?:반도체|파운드리|HBM|D램|낸드|메모리|나노|칩|공장|팹|스마트폰|갤럭시|실적|영업이익)"
+STOCK_ALIASES: dict[str, re.Pattern] = {
+    "005930.KS": re.compile(
+        rf"{_SAMSUNG}.*{_SAMSUNG_WORDS}|{_SAMSUNG_WORDS}.*{_SAMSUNG}"
+        r"|\bSamsung\b(?!\s+(?:Life|Fire|Securities|Card|C&T|SDI|SDS|Electro-|Heavy|Bio|Epis|E&A|Engineering|Asset|Lions))",
+        re.I,
+    ),
 }
 
 
@@ -711,6 +732,7 @@ def select_watch(items: list[Item], quotes: list[dict], already_sent: list[str])
 
 규칙:
 - 이름이 비슷한 다른 회사(예: 케이씨 ≠ 케이씨에스·케이씨텍·삼양케이씨아이) 기사는 버린다.
+- 제목에 그룹 이름만 있으면(예: '삼성', 'Samsung') 관심종목 회사의 이야기일 때만 고르고, 다른 계열사 이야기면 버린다.
 - 홍보·신제품 행사·사회공헌·단순 시황 나열 기사는 버린다.
 - 같은 사건은 가장 좋은 기사 하나만. 최근 이미 보낸 기사와 같은 사건이면 버린다(새로운 큰 진전만 예외).
 - importance 1~10 점, {MIN_SCORE}점 이상만, 최대 {MAX_GENERAL_PER_RUN}개, 중요도 순.
@@ -929,6 +951,7 @@ BRIEF_HOURS = _env_int("NEWS_ALERT_BRIEF_HOURS", 3)                 # 속보가 
 MAX_BRIEF_GENERAL = _env_int("NEWS_ALERT_BRIEF_MAX", 7)             # 한 통에 담을 주요기사 수(중요한 순)
 OVERNIGHT_HOURS = _env_int("NEWS_ALERT_OVERNIGHT_HOURS", 12)        # 아침 브리핑이 '밤사이'로 보는 시간
 MOVE_STEP = _env_int("NEWS_ALERT_MOVE_PCT", 5)                      # 관심종목이 이만큼(%) 움직일 때마다 속보, 0이면 끔
+MAX_GENERAL_CANDIDATES = 250                                        # 한 번에 AI에 넘길 일반 기사 수
 MAX_TRACK_ITEMS = _env_int("NEWS_ALERT_MAX_TRACK_ITEMS", 8)  # 한 번에 AI에 넘길 주제 기사 수
 
 
@@ -978,6 +1001,16 @@ def run_track(track: Track, items: list[Item], store: "Store") -> None:
     store.mark_seen([it.key for it in batch])
 
 
+def balance_sources(items: list[Item], limit: int) -> list[Item]:
+    """limit 건을 언론사별로 돌아가며 새 기사부터 고른다(목록 뒤쪽 언론사가 통째로 잘리지 않게)."""
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    by_source: dict[str, list[Item]] = {}
+    for it in sorted(items, key=lambda x: x.published or oldest, reverse=True):
+        by_source.setdefault(it.source, []).append(it)
+    rounds = zip_longest(*by_source.values())
+    return [it for group in rounds for it in group if it is not None][:limit]
+
+
 def run_general(new_general: list[Item], store: "Store", now: datetime, hold_if_few: bool) -> None:
     """일반 기사 중 중요한 것만 골라 '보낼 소식함'에 넣는다."""
     if not new_general:
@@ -986,7 +1019,7 @@ def run_general(new_general: list[Item], store: "Store", now: datetime, hold_if_
     if hold_if_few and len(new_general) < MIN_NEW_GENERAL and waited_hours < MAX_WAIT_HOURS:
         logger.info("새 일반 기사 %d건뿐이라 AI를 부르지 않고 다음 실행까지 모아 둠", len(new_general))
         return
-    cand = new_general[:250]
+    cand = balance_sources(new_general, MAX_GENERAL_CANDIDATES)
     for i, it in enumerate(cand, 1):
         it.id = i
     by_id = {it.id: it for it in cand}
@@ -1134,9 +1167,15 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
     stock_names = list(dict.fromkeys(t for n in stock_names for t in title_names(n)))
     stock_news = dedupe(collect([("", _bing(f'"{n}"', last_24h=True)) for n in stock_names])) if stock_names else []
     topics = [STOCK_TOPICS[q["code"]] for q in quotes if q["code"] in STOCK_TOPICS]
+    aliases = [STOCK_ALIASES[q["code"]] for q in quotes if q["code"] in STOCK_ALIASES]
+
+    def about_stock(title: str) -> bool:
+        return any(n in title for n in stock_names) or any(a.search(title) for a in aliases)
+
     topic_news = [
         it for queries, words in topics
-        for it in collect([("", _bing(query, last_24h=True)) for query in queries]) if words.search(it.title)
+        for it in collect([("", _bing(query, last_24h=True)) for query in queries])
+        if words.search(it.title) or about_stock(it.title)
     ]
 
     if init_only or (store.is_empty() and not dry_run and not collect_only):
@@ -1183,11 +1222,11 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
         ]
         taken.update(it.key for it in cands)
         per_track[t.key] = cands
-    # 관심종목: 제목에 종목 이름이 있는 기사(종목 검색 결과 + 일반 피드)
+    # 관심종목: 제목에 종목 이름이나 별칭(STOCK_ALIASES)이 있는 기사(종목 검색 결과 + 일반 피드)
     topic_keys = {it.key for it in topic_news}
     new_watch = [
         it for it in dedupe(topic_news + stock_news + general + searched[KIM_TRACK.key])
-        if (it.key in topic_keys or any(n in it.title for n in stock_names)) and fresh(it, watch_from) and it.key not in taken
+        if (it.key in topic_keys or about_stock(it.title)) and fresh(it, watch_from) and it.key not in taken
     ]
     taken.update(it.key for it in new_watch)
     new_general = [it for it in general if fresh(it, general_from) and it.key not in taken]

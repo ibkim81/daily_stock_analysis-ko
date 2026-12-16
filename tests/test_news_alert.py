@@ -326,3 +326,34 @@ def test_key_topic_and_late_indexed_news_reach_watchlist(offline, monkeypatch):
     monkeypatch.setattr(nb, "collect", lambda f: [late, _item("삼성 야구단 승리")] if f and "HBM" in nb.urllib.parse.unquote(f[0][1]) else real(f))
     nb.run_once(dry_run=False)
     assert "삼성, HBM4E 양산 석달 앞당긴다" in seen and "삼성 야구단 승리" not in seen
+
+
+def test_samsung_short_names_count_as_samsung_electronics_but_affiliates_do_not():
+    alias = nb.STOCK_ALIASES["005930.KS"]
+    for title in ("삼성, 美 반도체 투자 3.6배로 확대…텍사스에 추가 2나노 공장 건설",
+                  "TSMC, 텍사스 삼성공장 옆에 30조원 투자",
+                  "Samsung to Spend Up to $133 Billion to Expand US Chipmaking Operations"):
+        assert alias.search(title), title
+    for title in ("삼성생명, 3분기 실적 발표", "삼성 SDI, 美 공장 증설", "실적 좋은 삼성화재", "삼성 야구단 승리",
+                  "삼성 계열사들, 격려금 지급", "Samsung Life Raises Dividend", "Samsung SDI Plans US Plant"):
+        assert not alias.search(title), title
+
+
+def test_samsung_investment_news_without_full_name_goes_to_watchlist(offline, monkeypatch):
+    feeds, calls, sent = offline
+    monkeypatch.setattr(nb, "fetch_quotes", lambda store: [
+        {"code": "005930.KS", "name": "삼성전자", "price": 1.0, "pct": 0.0, "currency": "KRW", "when": ""}])
+    seen = []
+    monkeypatch.setattr(nb, "select_watch", lambda items, q, done: seen.extend(i.title for i in items) or [])
+    nb.run_once(dry_run=False)
+    feeds["general"] = [_item("삼성, 美 반도체 투자 3.6배로 확대"), _item("삼성생명, 3분기 실적 발표")]
+    nb.run_once(dry_run=False)
+    assert seen == ["삼성, 美 반도체 투자 3.6배로 확대"]
+
+
+def test_general_candidates_are_shared_evenly_between_sources():
+    items = [_item(f"한경 {i}", hours_ago=i, source="한국경제") for i in range(1, 9)]
+    items += [_item(f"BBG {i}", hours_ago=i, source="Bloomberg") for i in (3, 1, 2)]
+    out = nb.balance_sources(items, 6)
+    assert {it.title for it in out} == {"한경 1", "한경 2", "한경 3", "BBG 1", "BBG 2", "BBG 3"}
+    assert len(nb.balance_sources(items, 250)) == len(items)  # 자리가 남으면 모두 담음
