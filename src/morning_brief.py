@@ -525,10 +525,11 @@ def mark_news_delivered(sent_text: str) -> None:
 
 
 def build_kim_section(max_topics: int = KIM_MAX_TOPICS, lookback_hours: int = KIM_LOOKBACK_HOURS) -> List[str]:
-    """김용범호 칸 + 미리캐피탈 동향 칸 + 밤사이 관심종목 소식·주요기사 칸."""
+    """김용범호 칸 + 미리캐피탈 동향 칸 + 브룩필드 동향 칸 + 밤사이 관심종목 소식·주요기사 칸."""
     lines = build_track_section("kim", max_topics, lookback_hours)
     if os.getenv("MORNING_BRIEF_MIRI", "true").strip().lower() not in {"0", "false", "no", "off"}:
         lines += build_track_section("miri", max_topics, lookback_hours)
+    lines += build_track_section("brookfield", max_topics, lookback_hours)
     return lines + build_news_section()
 
 

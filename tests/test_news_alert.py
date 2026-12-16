@@ -38,7 +38,7 @@ def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(nb, "DB_PATH", tmp_path / "news.db")
     monkeypatch.setattr(nb, "QUIET_HOURS", "")
     monkeypatch.setattr(nb, "BRIEF_HOURS", 0)  # 묶음을 기다리지 않고 바로 (간격은 따로 시험)
-    feeds = {"general": [], "kim": [], "miri": [], "watch": []}
+    feeds = {"general": [], "kim": [], "miri": [], "brookfield": [], "watch": []}
     monkeypatch.setattr(nb, "fetch_quotes", lambda store: [
         {"code": "383220.KS", "name": "F&F", "price": 60900.0, "pct": -7.16, "currency": "KRW", "when": "12/15 종가"},
         {"code": "029460.KS", "name": "케이씨", "price": None},
@@ -46,7 +46,8 @@ def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(nb, "collect", lambda fs: list(
         feeds["general"] if fs is nb.GENERAL_FEEDS else
         feeds["kim"] if fs == list(nb.KIM_TRACK.feeds) else
-        feeds["miri"] if fs == list(nb.MIRI_TRACK.feeds) else feeds["watch"]
+        feeds["miri"] if fs == list(nb.MIRI_TRACK.feeds) else
+        feeds["brookfield"] if fs == list(nb.BROOKFIELD_TRACK.feeds) else feeds["watch"]
     ))
     calls = {"select": 0, "analyze": []}
 
@@ -124,6 +125,21 @@ def test_morning_brief_reuses_saved_digests_without_ai(offline, monkeypatch):
     assert len(calls["analyze"]) == before  # 아침 브리핑은 AI를 다시 부르지 않음
     text = "\n".join(lines)
     assert "미리캐피탈 동향" in text and "miri 묶음" in text and "요약" in text
+
+
+def test_brookfield_is_breaking_and_shown_in_morning_brief(offline):
+    from src import morning_brief
+
+    feeds, calls, sent = offline
+    nb.run_once(dry_run=False)  # 초기화
+    feeds["brookfield"] = [_item("브룩필드, 국내 대기업 사업부 인수 계약"), _item("속초시, 청렴도 2등급")]
+    sent.clear()
+    nb.run_once(dry_run=False)
+    assert calls["analyze"] == [("brookfield", ["브룩필드, 국내 대기업 사업부 인수 계약"])]
+    assert len(sent) == 1 and "속보" in sent[0] and "브룩필드 동향" in sent[0]
+    text = "\n".join(morning_brief.build_kim_section())
+    assert "브룩필드 동향" in text and "brookfield 묶음" in text
+    assert len(calls["analyze"]) == 1  # 아침 브리핑은 AI를 다시 부르지 않음
 
 
 def test_failed_send_is_kept_and_retried_without_ai(offline, monkeypatch):
@@ -295,3 +311,18 @@ def test_holding_company_short_name_and_kim_company_news_go_to_watchlist(offline
     nb.run_once(dry_run=False)
     assert seen == ["메리츠금융 김용범 부회장, 주주환원 확대"]
     assert calls["analyze"] == [("kim", ["김용범 위원장, 메리츠금융 떠나 자대위 전념"])]
+
+
+def test_key_topic_and_late_indexed_news_reach_watchlist(offline, monkeypatch):
+    feeds, calls, sent = offline
+    monkeypatch.setattr(nb, "fetch_quotes", lambda store: [
+        {"code": "005930.KS", "name": "삼성전자", "price": 1.0, "pct": 0.0, "currency": "KRW", "when": ""}])
+    seen = []
+    monkeypatch.setattr(nb, "select_watch", lambda items, q, done: seen.extend(i.title for i in items) or [])
+    nb.run_once(dry_run=False)
+    late = _item("삼성, HBM4E 양산 석달 앞당긴다")  # 종목 이름이 그대로 없고, 검색에 5시간 늦게 올라온 기사
+    late.published = nb.datetime.now(nb.timezone.utc) - nb.timedelta(hours=5)
+    real = nb.collect
+    monkeypatch.setattr(nb, "collect", lambda f: [late, _item("삼성 야구단 승리")] if f and "HBM" in nb.urllib.parse.unquote(f[0][1]) else real(f))
+    nb.run_once(dry_run=False)
+    assert "삼성, HBM4E 양산 석달 앞당긴다" in seen and "삼성 야구단 승리" not in seen

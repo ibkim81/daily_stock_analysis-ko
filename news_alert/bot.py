@@ -2,7 +2,7 @@
 """
 경제 주요기사 텔레그램 알림 봇
 
-- 속보: 아주 중요한 기사, 김용범호·미리캐피탈 새 소식, 관심종목 급등락은 찾는 즉시 보냅니다.
+- 속보: 아주 중요한 기사, 김용범호·미리캐피탈·브룩필드 새 소식, 관심종목 급등락은 찾는 즉시 보냅니다.
 - 나머지 소식은 모아서 BRIEF_HOURS 시간마다 한 통으로 보냅니다(아침에는 src/morning_brief.py 브리핑에 담음).
 
 1) 일반 트랙: 한국경제·매일경제·조선·중앙·동아·블룸버그 RSS에서 새 기사를 모아
@@ -141,7 +141,33 @@ MIRI_TRACK = Track(
     ),
 )
 
-TRACKS: tuple[Track, ...] = (KIM_TRACK, MIRI_TRACK)
+# 사용자 요청(2026-12-16): 브룩필드의 한국 투자 움직임도 별도 칸으로 계속 추적
+BROOKFIELD_TRACK = Track(
+    key="brookfield",
+    label="🏗 브룩필드 동향",
+    feeds=(
+        ("", _bing("브룩필드", last_24h=True)),
+        ("", _bing("브룩필드")),
+        ("", _bing("브룩필드 한국 투자")),
+        ("", _bing("브룩필드 네이버 AI팩토리")),
+        ("", _bing("Brookfield Korea")),
+    ),
+    keywords=re.compile(r"브룩필드|\bBrookfield\b", re.IGNORECASE),
+    relevance=(
+        "글로벌 대체투자 운용사 브룩필드(Brookfield)의 한국 투자·인수·매각·자금조달, 한국 기업과의 거래, "
+        "한국 투자 목표 변경 소식. 해외 소식은 한국 기업·산업에 직접 영향을 주는 대형 AI 인프라·전력 투자만 남긴다. "
+        "브룩필드 계열 상장사의 주가·배당·정례 실적·투자의견 기사와, 브룩필드가 이름만 스쳐 나오는 기사는 제외"
+    ),
+    background="브룩필드(Brookfield)는 캐나다계 글로벌 대체투자 운용사다.",
+    focus=(
+        "브룩필드의 한국 투자를 추적하는 개인 투자자용 브리핑. points 에는 거래 상대 기업, 대상 자산·사업, "
+        "금액·지분율, 거래 단계(검토/우선협상/계약/완료), 함께 한 투자자, 일정을 기사에 나온 대로 담는다. "
+        "회사가 밝힌 목표·전망과 실제로 체결된 거래를 구분해서 쓴다. "
+        "impact 에는 거래 상대로 기사에 나온 상장사와 해당 업종에 주는 의미를 쓴다."
+    ),
+)
+
+TRACKS: tuple[Track, ...] = (KIM_TRACK, MIRI_TRACK, BROOKFIELD_TRACK)
 
 # 예전 이름 호환
 KIM_FEEDS = list(KIM_TRACK.feeds)
@@ -567,6 +593,17 @@ def watchlist() -> list[str]:
     return [c for c in re.split(r"[,\s]+", os.getenv("STOCK_LIST", "")) if c]
 
 
+# 관심종목마다 꼭 챙길 주제(사용자가 관심 두는 이유). 종목 이름 검색은 한 번에 10여 건만 와서
+# 삼성전자처럼 기사가 많은 종목은 중요한 기사가 밀려난다. {종목코드: (검색어들, 제목에 있어야 할 낱말)}
+STOCK_TOPICS: dict[str, tuple[tuple[str, ...], re.Pattern]] = {
+    "005930.KS": (("삼성전자 HBM", "삼성전자 파운드리 수주"), re.compile(r"HBM|파운드리", re.I)),
+    "000660.KS": (("SK하이닉스 HBM",), re.compile(r"HBM", re.I)),
+    "066570.KS": (("LG전자 데이터센터 냉각", "LG전자 액침냉각"), re.compile(r"냉각|액침|공조|HVAC", re.I)),
+    "383220.KS": (("F&F 테일러메이드",), re.compile(r"테일러메이드")),
+    "007700.KS": (("F&F홀딩스 저PBR",), re.compile(r"PBR", re.I)),
+}
+
+
 def title_names(name: str) -> tuple[str, ...]:
     """기사 제목에서 찾을 이름. 제목에는 '메리츠금융지주'를 '메리츠금융'처럼 줄여 쓰는 일이 많다."""
     short = re.sub(r"(지주|홀딩스)$", "", name).strip()
@@ -659,7 +696,11 @@ def fmt_quotes(quotes: list[dict]) -> str:
 
 def select_watch(items: list[Item], quotes: list[dict], already_sent: list[str]) -> list[dict]:
     """관심종목 기사 중 그 종목 주주가 알아야 할 것만 AI 한 번으로 고른다."""
-    stocks = "\n".join(f"- {q['name']} ({q['code']})" for q in quotes)
+    stocks = "\n".join(
+        f"- {q['name']} ({q['code']})"
+        + (f" — 핵심 주제: {', '.join(STOCK_TOPICS[q['code']][0])}" if q["code"] in STOCK_TOPICS else "")
+        for q in quotes
+    )
     sent = "\n".join(f"- {t}" for t in already_sent) or "(없음)"
     lines = "\n".join(f"{it.id}. [{it.source}] {it.title}" for it in items)
     prompt = f"""너는 아래 관심종목을 가진 개인 투자자를 위한 뉴스 큐레이터다.
@@ -675,6 +716,7 @@ def select_watch(items: list[Item], quotes: list[dict], already_sent: list[str])
 - importance 1~10 점, {MIN_SCORE}점 이상만, 최대 {MAX_GENERAL_PER_RUN}개, 중요도 순.
 - 8~10점은 '속보'로 휴대폰을 바로 울린다. 주가에 바로 영향을 줄 새 사실에만 준다
   (예: 실적 발표, 대규모 계약·투자, 인수·매각, 최대주주 변동, 유상증자, 규제·소송, 사고). 전망·해설·목표주가 기사는 최대 7점.
+- 핵심 주제에서 양산 시기·생산능력·수주·고객사·인수 진행이 실제로 바뀌었다는 보도는 8점 이상이다.
 - stock: 위 목록에 적힌 종목 이름 그대로. title: 한국어면 원제 그대로, 외국어면 한국어로 번역.
 
 최근 이미 보낸 기사:
@@ -925,6 +967,8 @@ def run_track(track: Track, items: list[Item], store: "Store") -> None:
         logger.error("%s 분석 실패(다음 실행 때 재시도): %s", track.label, e)
         return
     for c in clusters:
+        if not c.get("summary") and not c.get("points"):
+            c["headline"] = c["articles"][0]["title"]  # 요약을 못 했으면 '○○ 관련 기사' 대신 기사 제목 그대로
         payload = {k: c.get(k) for k in ("summary", "points", "impact", "next")} | {"articles": [
             {"source": a["source"], "title": a["title"], "url": a["url"]} for a in c["articles"][:3]
         ]}
@@ -1002,7 +1046,7 @@ def is_breaking(d: dict) -> bool:
         return d.get("importance", 0) >= BREAKING_GENERAL
     if d["track"] == "watch":
         return d.get("importance", 0) >= BREAKING_WATCH
-    return True  # 김용범호·미리캐피탈 새 소식은 항상 바로
+    return True  # 김용범호·미리캐피탈·브룩필드 새 소식은 항상 바로
 
 
 def big_moves(quotes: list[dict], store: "Store", today: str) -> list[tuple[dict, str]]:
@@ -1089,10 +1133,15 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
     stock_names = [q["name"] for q in quotes if q["name"] != q["code"]]  # 이름을 모르면 검색하지 않음
     stock_names = list(dict.fromkeys(t for n in stock_names for t in title_names(n)))
     stock_news = dedupe(collect([("", _bing(f'"{n}"', last_24h=True)) for n in stock_names])) if stock_names else []
+    topics = [STOCK_TOPICS[q["code"]] for q in quotes if q["code"] in STOCK_TOPICS]
+    topic_news = [
+        it for queries, words in topics
+        for it in collect([("", _bing(query, last_24h=True)) for query in queries]) if words.search(it.title)
+    ]
 
     if init_only or (store.is_empty() and not dry_run and not collect_only):
         # 첫 실행: 지금 있는 기사는 '본 것'으로만 기록해 폭탄 발송 방지. 대신 연결 확인 메시지를 한 통 보냄
-        all_items = general + stock_news + [it for items in searched.values() for it in items]
+        all_items = general + stock_news + topic_news + [it for items in searched.values() for it in items]
         if tg and not init_only and not tg.send(
             "✅ <b>뉴스 알림 연결 완료</b>\n다음 실행부터 새 소식을 한 통으로 묶어 보내드려요."
         ):
@@ -1106,7 +1155,8 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
 
     track_from = _window_start(store, "last_track_ts", now)
     general_from = _window_start(store, "last_general_ts", now)
-    watch_from = track_from
+    # 검색에는 기사가 몇 시간 늦게 올라오기도 하므로 넉넉히 본다(이미 본 기사는 fresh 가 거른다).
+    watch_from = min(track_from, now - timedelta(hours=OVERNIGHT_HOURS))
     if collect_only:
         # 아침 브리핑은 하루 한 번(GitHub)이라 '마지막 실행 이후' 대신 정해진 시간만 본다:
         # 기사는 밤사이 것만(낮 소식은 PC 속보가 이미 보냄), 김용범호·미리캐피탈은 브리핑 칸과 같은 36시간.
@@ -1134,9 +1184,10 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
         taken.update(it.key for it in cands)
         per_track[t.key] = cands
     # 관심종목: 제목에 종목 이름이 있는 기사(종목 검색 결과 + 일반 피드)
+    topic_keys = {it.key for it in topic_news}
     new_watch = [
-        it for it in dedupe(stock_news + general + searched[KIM_TRACK.key])
-        if any(n in it.title for n in stock_names) and fresh(it, watch_from) and it.key not in taken
+        it for it in dedupe(topic_news + stock_news + general + searched[KIM_TRACK.key])
+        if (it.key in topic_keys or any(n in it.title for n in stock_names)) and fresh(it, watch_from) and it.key not in taken
     ]
     taken.update(it.key for it in new_watch)
     new_general = [it for it in general if fresh(it, general_from) and it.key not in taken]
