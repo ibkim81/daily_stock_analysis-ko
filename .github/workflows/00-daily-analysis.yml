@@ -1,12 +1,9 @@
 name: 매일 주식 분석
 
 on:
-  # 아침 브리핑만 GitHub에서 자동 실행 - 한국 시간 평일 오전 8시 (UTC로는 전날 23:00)
-  # 낮 속보·모음은 PC 작업 스케줄러(NewsAlertBot)가 맡음. 자세한 내용은 ACTIONS_SETUP.md
-  schedule:
-    - cron: '0 23 * * 0-4'     # UTC 일~목 23:00 = 한국 시간 월~금 08:00
-  
-  # 수동 실행 (Actions 탭의 Run workflow 버튼)
+  # Run workflow 버튼으로만 실행. 평일 06:30(한국 시간)에는 cron-job.org가 이 버튼을 대신 누름.
+  # GitHub 자체 예약(schedule)은 몇 시간씩 늦을 때가 많아 쓰지 않음. 설정 방법은 ACTIONS_SETUP.md
+  # 낮 속보·모음은 PC 작업 스케줄러(NewsAlertBot)가 맡음
   workflow_dispatch:
     inputs:
       mode:
@@ -29,21 +26,42 @@ concurrency:
   group: stock-analysis
   cancel-in-progress: false
 
-# ★ 아침 브리핑 관심종목은 여기서 고침 (Variables에 STOCK_LIST가 있으면 그 값이 먼저 쓰임)
-# 삼성전자, SK하이닉스, 케이씨, 한진칼, LG전자, F&F, F&F홀딩스, 메리츠금융지주
-env:
-  DEFAULT_STOCK_LIST: '005930.KS,000660.KS,029460.KS,180640.KS,066570.KS,383220.KS,007700.KS,138040.KS'
-
 jobs:
   analyze:
     runs-on: ubuntu-latest
-    # STOCK_LIST를 같은 이름의 Environment variables에 잘못 넣은 경우도 읽을 수 있게 둔 설정이에요.
-    # 권장 위치는 Settings -> Secrets and variables -> Actions -> Repository variables 입니다.
+    # 예전에 이 Environment에 넣어 둔 Secrets도 읽을 수 있게 남겨 둔 설정이에요.
+    # 새로 넣을 때는 Settings -> Secrets and variables -> Actions -> Repository secrets 에 넣으세요.
     environment: STOCK_LIST
     # 작업이 멈춰 버리지 않도록 제한 시간 설정
     timeout-minutes: ${{ fromJSON(vars.ANALYSIS_TIMEOUT_MINUTES || '90') }}
     
     steps:
+      # 공개 저장소의 실행 기록은 다른 사람도 볼 수 있어서, 관심종목 코드와 관심사 낱말은 *** 로 가림
+      - name: Secrets 확인
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STOCK_LIST: ${{ secrets.STOCK_LIST }}
+          NEWS_INTERESTS: ${{ secrets.NEWS_INTERESTS }}
+        run: |
+          missing=""
+          for name in GEMINI_API_KEY TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID STOCK_LIST NEWS_INTERESTS; do
+            [ -n "${!name//[[:space:]]/}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Repository secrets에 없는 값:$missing"
+            exit 1
+          fi
+          printf '%s\n' "$STOCK_LIST" | tr ', \t\r' '\n' | while IFS= read -r code; do
+            [ -n "$code" ] || continue
+            echo "::add-mask::$code"
+            [ "${#code}" -le 6 ] || [ "${code%%.*}" = "$code" ] || echo "::add-mask::${code%%.*}"
+          done
+          printf '%s\n' "$NEWS_INTERESTS" | tr ',;\r' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | while IFS= read -r topic; do
+            [ "${#topic}" -lt 2 ] || echo "::add-mask::$topic"
+          done
+
       - name: 무작위 대기 (매번 같은 시각에 접속하지 않도록)
         run: sleep $((RANDOM % 60))  # 0~60초 무작위로 기다린 뒤 시작
       
@@ -75,8 +93,10 @@ jobs:
           restore-keys: |
             news-alert-db-
 
-      # 밤사이 뉴스를 골라 두기만 하고, 보내는 것은 아래 아침 브리핑이 함. 실패해도 종목 분석은 계속함
+      # 밤사이 뉴스를 골라 두기만 하고, 보내는 것은 아래 아침 브리핑이 함.
+      # 실패해도 종목 분석은 계속하고, 맨 끝 '빠진 것 확인'에서 실패로 표시함
       - name: 밤사이 뉴스 모으기
+        id: news
         continue-on-error: true
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -84,7 +104,8 @@ jobs:
           NEWS_ALERT_FALLBACK_MODELS: ${{ vars.NEWS_ALERT_FALLBACK_MODELS || 'gemini/gemini-3.5-flash-lite' }}
           NEWS_ALERT_MAX_PER_RUN: ${{ vars.NEWS_ALERT_MAX_PER_RUN || '5' }}
           NEWS_ALERT_MIN_SCORE: ${{ vars.NEWS_ALERT_MIN_SCORE || '7' }}
-          STOCK_LIST: ${{ vars.STOCK_LIST || secrets.STOCK_LIST || env.DEFAULT_STOCK_LIST }}
+          STOCK_LIST: ${{ secrets.STOCK_LIST }}
+          NEWS_INTERESTS: ${{ secrets.NEWS_INTERESTS }}
           TAVILY_API_KEYS: ${{ secrets.TAVILY_API_KEYS }}
         run: python -m news_alert --collect-only
 
@@ -452,8 +473,9 @@ jobs:
           # ==========================================
           # 관심종목 설정
           # ==========================================
-          # STOCK_LIST에 바로 넣지 않고, 같은 이름의 Environment variables 값이 남아 있게 합니다.
-          STOCK_LIST_CONFIG: ${{ vars.STOCK_LIST || secrets.STOCK_LIST }}
+          STOCK_LIST: ${{ secrets.STOCK_LIST }}
+          # 주요관심사 (아침 브리핑에서 따로 추적할 주제)
+          NEWS_INTERESTS: ${{ secrets.NEWS_INTERESTS }}
           MARKET_REVIEW_REGION: ${{ vars.MARKET_REVIEW_REGION || secrets.MARKET_REVIEW_REGION || 'kr' }}
           MARKET_REVIEW_COLOR_SCHEME: ${{ vars.MARKET_REVIEW_COLOR_SCHEME || secrets.MARKET_REVIEW_COLOR_SCHEME || 'green_up' }}
 
@@ -474,6 +496,8 @@ jobs:
           # ==========================================
           # 실행 설정
           # ==========================================
+          # 종목 일부·시장 리뷰·텔레그램 발송 중 하나라도 실패하면 실행을 실패로 표시
+          FAIL_ON_PARTIAL: 'true'
           REPORT_TYPE: ${{ vars.REPORT_TYPE || secrets.REPORT_TYPE || 'simple' }}
           REPORT_LANGUAGE: ${{ vars.REPORT_LANGUAGE || secrets.REPORT_LANGUAGE || 'ko' }}
           REPORT_SHOW_LLM_MODEL: ${{ vars.REPORT_SHOW_LLM_MODEL || secrets.REPORT_SHOW_LLM_MODEL || 'true' }}
@@ -495,16 +519,6 @@ jobs:
           REALTIME_SOURCE_PRIORITY: ${{ vars.REALTIME_SOURCE_PRIORITY || 'tencent,akshare_sina,efinance,akshare_em' }}
           
         run: |
-          # 관심종목 설정을 읽는 순서:
-          # 1. Repository/Environment secrets 또는 Repository variables (STOCK_LIST_CONFIG)
-          # 2. 같은 이름의 Environment variables로 들어온 러너 환경변수 (STOCK_LIST)
-          # 3. 최소 기본값
-          if [ -n "${STOCK_LIST_CONFIG:-}" ]; then
-            export STOCK_LIST="$STOCK_LIST_CONFIG"
-          elif [ -z "${STOCK_LIST:-}" ]; then
-            export STOCK_LIST="$DEFAULT_STOCK_LIST"
-          fi
-
           # LITELLM YAML 설정 파일 처리
           if [ -n "$LITELLM_CONFIG_YAML" ] && [ -n "$LITELLM_CONFIG" ]; then
             echo "📝 GitHub Actions Secrets/Variables의 LITELLM_CONFIG_YAML 설정을 사용합니다"
@@ -523,7 +537,6 @@ jobs:
           echo "=========================================="
           echo "⏰ 시간(한국): $(TZ='Asia/Seoul' date '+%Y-%m-%d %H:%M:%S')"
           echo "🎯 실행 방식: $MODE"
-          echo "📊 관심종목: $STOCK_LIST"
           echo "📝 보고서 종류: $REPORT_TYPE"
           echo ""
           echo "=========================================="
@@ -611,9 +624,10 @@ jobs:
           path: data/news_alert.db
           key: news-alert-db-${{ github.run_id }}-${{ github.run_attempt }}
 
+      # 공개 저장소에서는 누구나 내려받을 수 있어 관심종목이 드러나므로, 비공개 저장소일 때만 올림
       - name: 분석 보고서 올리기
         uses: actions/upload-artifact@v6
-        if: always()
+        if: always() && github.event.repository.private
         with:
           name: analysis-reports-${{ github.run_number }}
           path: |
@@ -634,8 +648,36 @@ jobs:
           else
             echo "⚠️ 보고서 파일이 만들어지지 않았어요"
           fi
-          echo ""
-          if [ -f "logs/stock_analysis_$(date +%Y%m%d).log" ]; then
-            echo "📜 최근 실행 기록 (마지막 30줄):"
-            tail -30 logs/stock_analysis_*.log 2>/dev/null || echo "실행 기록 없음"
+
+      - name: 빠진 것 확인
+        if: always() && steps.news.outcome == 'failure'
+        run: |
+          echo "::error::밤사이 뉴스 모으기가 실패했어요. 위 '밤사이 뉴스 모으기' 단계를 확인하세요."
+          exit 1
+
+  # 실패·시간 초과·취소 때 텔레그램으로 알림
+  notify-failure:
+    needs: analyze
+    if: always() && needs.analyze.result != 'success'
+    runs-on: ubuntu-latest
+    environment: STOCK_LIST
+    timeout-minutes: 5
+    steps:
+      - name: 텔레그램으로 실패 알리기
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_MESSAGE_THREAD_ID: ${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::error::TELEGRAM_BOT_TOKEN 또는 TELEGRAM_CHAT_ID가 없어 실패 알림을 보내지 못했어요."
+            exit 1
           fi
+          args=(--data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=실패
+          $RUN_URL")
+          if [ -n "$TELEGRAM_MESSAGE_THREAD_ID" ]; then
+            args+=(--data-urlencode "message_thread_id=$TELEGRAM_MESSAGE_THREAD_ID")
+          fi
+          curl -sS --fail --retry 3 --max-time 30 -o /dev/null \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" "${args[@]}"

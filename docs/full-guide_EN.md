@@ -781,23 +781,7 @@ If `--stocks` is also present, the Futu portfolio wins. Scheduled mode reloads r
 
 ### GitHub Actions Schedule
 
-Edit `.github/workflows/00-daily-analysis.yml`:
-
-```yaml
-schedule:
-  # UTC time, Beijing time = UTC + 8
-  - cron: '0 10 * * 1-5'   # Monday to Friday 18:00 (Beijing Time)
-```
-
-Common time reference:
-
-| Beijing Time | UTC cron expression |
-|---------|----------------|
-| 09:30 | `'30 1 * * 1-5'` |
-| 12:00 | `'0 4 * * 1-5'` |
-| 15:00 | `'0 7 * * 1-5'` |
-| 18:00 | `'0 10 * * 1-5'` |
-| 21:00 | `'0 13 * * 1-5'` |
+`.github/workflows/00-daily-analysis.yml` has no `schedule` trigger; it only runs through **Run workflow** (`workflow_dispatch`). To run it at a fixed time, let an external service such as cron-job.org call the dispatch API. See [ACTIONS_SETUP.md](../ACTIONS_SETUP.md) (Korean).
 
 ### Local Scheduled Tasks
 

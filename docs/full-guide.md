@@ -867,25 +867,7 @@ OpenD 기본 주소는 `127.0.0.1:11111`이며, `FUTU_OPEND_HOST` / `FUTU_OPEND_
 
 ### GitHub Actions 예약
 
-`.github/workflows/00-daily-analysis.yml`을 편집합니다.
-
-```yaml
-schedule:
-  # UTC 시간, 베이징 시간 = UTC + 8 (한국 시간 = UTC + 9)
-  - cron: '0 10 * * 1-5'   # 월요일~금요일 18:00(베이징 시간)
-```
-
-자주 쓰는 시간 대조표:
-
-| 베이징 시간 | UTC cron 식 |
-|---------|----------------|
-| 09:30 | `'30 1 * * 1-5'` |
-| 12:00 | `'0 4 * * 1-5'` |
-| 15:00 | `'0 7 * * 1-5'` |
-| 18:00 | `'0 10 * * 1-5'` |
-| 21:00 | `'0 13 * * 1-5'` |
-
-(한국 시간으로 맞추려면 한국 시간에서 9시간을 빼서 UTC로 바꾸면 됩니다. 예: 한국 시간 16:00 → `'0 7 * * 1-5'`.)
+저장소의 `.github/workflows/00-daily-analysis.yml`은 예약(`schedule`)을 쓰지 않고 **Run workflow** 버튼(`workflow_dispatch`)으로만 실행됩니다. 정해진 시각에 돌리려면 cron-job.org 같은 외부 서비스가 버튼을 대신 누르게 하세요. 설정 방법은 [ACTIONS_SETUP.md](../ACTIONS_SETUP.md)에 있습니다.
 
 #### GitHub Actions 비거래일 직접 실행(Issue #461 / #466)
 

@@ -437,7 +437,7 @@ def build_track_section(
     try:
         from news_alert import bot as nb
 
-        track = next(t for t in nb.TRACKS if t.key == track_key)
+        track = next(t for t in nb.active_tracks() + nb.TRACKS if t.key == track_key)
     except Exception as exc:  # 뉴스 봇 모듈을 못 불러오면 칸 자체를 '확인 못 함'으로
         logger.warning("[아침 브리핑] 추적 주제 %s 불러오기 실패: %s", track_key, exc)
         return ["", f"**{track_key}**", f"　{NA}"]
@@ -525,11 +525,19 @@ def mark_news_delivered(sent_text: str) -> None:
 
 
 def build_kim_section(max_topics: int = KIM_MAX_TOPICS, lookback_hours: int = KIM_LOOKBACK_HOURS) -> List[str]:
-    """김용범호 칸 + 미리캐피탈 동향 칸 + 브룩필드 동향 칸 + 밤사이 관심종목 소식·주요기사 칸."""
-    lines = build_track_section("kim", max_topics, lookback_hours)
-    if os.getenv("MORNING_BRIEF_MIRI", "true").strip().lower() not in {"0", "false", "no", "off"}:
-        lines += build_track_section("miri", max_topics, lookback_hours)
-    lines += build_track_section("brookfield", max_topics, lookback_hours)
+    """주요관심사(NEWS_INTERESTS) 칸들 + 밤사이 관심종목 소식·주요기사 칸."""
+    try:
+        from news_alert import bot as nb
+
+        keys = [t.key for t in nb.active_tracks()]
+    except Exception as exc:  # 뉴스 봇을 못 불러와도 브리핑 전체는 보냄
+        logger.warning("[아침 브리핑] 주요관심사 불러오기 실패: %s", exc)
+        keys = ["kim", "miri", "brookfield"]
+    if os.getenv("MORNING_BRIEF_MIRI", "true").strip().lower() in {"0", "false", "no", "off"}:
+        keys = [k for k in keys if k != "miri"]
+    lines: List[str] = []
+    for key in keys:
+        lines += build_track_section(key, max_topics, lookback_hours)
     return lines + build_news_section()
 
 

@@ -109,6 +109,8 @@ logger = logging.getLogger(__name__)
 _RUNTIME_ENV_FILE_KEYS = set()
 _PUBLIC_BIND_HOSTS = frozenset({"0.0.0.0", "::", "[::]", "*"})
 _LAST_ANALYSIS_FAILURE_REASON: Optional[str] = None
+# 보고서는 나왔지만 일부가 빠진 문제들. FAIL_ON_PARTIAL=true 일 때만 종료 코드에 반영한다.
+_LAST_ANALYSIS_PARTIAL_PROBLEMS: List[str] = []
 
 
 def _get_active_env_path() -> Path:
@@ -900,6 +902,32 @@ def _all_stock_targets_succeeded(
         return False
 
 
+def _collect_partial_problems(
+    *,
+    stock_codes: Optional[List[str]],
+    results: List[Any],
+    pipeline: Any,
+    expect_stocks: bool,
+    expect_market: bool,
+    market_report: Any,
+    expect_telegram: bool,
+) -> List[str]:
+    """보고서는 만들어졌지만 빠진 것이 있으면 이유를 돌려준다."""
+    problems = []
+    missing = len(set(stock_codes or [])) - len(results or [])
+    if expect_stocks and missing > 0:
+        problems.append(f"종목 {missing}개 분석 실패")
+    if expect_market and not market_report:
+        problems.append("시장 전체 리뷰 실패")
+    if expect_telegram and results and getattr(pipeline, "telegram_report_sent", None) is not True:
+        problems.append("텔레그램 발송 실패")
+    return problems
+
+
+def _fail_on_partial() -> bool:
+    return os.getenv("FAIL_ON_PARTIAL", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def run_full_analysis(
     config: Config,
     args: argparse.Namespace,
@@ -947,6 +975,7 @@ def run_full_analysis(
 
     global _LAST_ANALYSIS_FAILURE_REASON
     _LAST_ANALYSIS_FAILURE_REASON = None
+    _LAST_ANALYSIS_PARTIAL_PROBLEMS.clear()
 
     def _return_with_auto_backtest(result: bool) -> bool:
         _run_auto_backtest(config)
@@ -1260,6 +1289,21 @@ def run_full_analysis(
                 "이번 분석에서 보고서가 하나도 만들어지지 않았습니다: 예정된 개별 종목 분석과 시장 전체 리뷰 모두 결과가 없습니다."
             )
             return _return_with_auto_backtest(False)
+
+        _LAST_ANALYSIS_PARTIAL_PROBLEMS.extend(_collect_partial_problems(
+            stock_codes=stock_codes,
+            results=results,
+            pipeline=pipeline,
+            expect_stocks=expected_stock_report,
+            expect_market=expected_market_report,
+            market_report=market_report,
+            expect_telegram=(
+                not args.no_notify
+                and not merge_notification
+                and not getattr(config, "single_stock_notify", False)
+                and bool(getattr(config, "telegram_bot_token", None))
+            ),
+        ))
 
         # Issue #190: 한 번에 알림(개별 종목 + 시장 전체 리뷰)
         if merge_notification and (results or market_report) and not args.no_notify:
@@ -2108,6 +2152,14 @@ def main() -> int:
                         "report_save_failed",
                     }:
                         return 1
+                if not start_serve and _fail_on_partial() and (
+                    analysis_ok is False or _LAST_ANALYSIS_PARTIAL_PROBLEMS
+                ):
+                    logger.error(
+                        "일부가 실패해 이번 실행을 실패로 표시합니다: %s",
+                        ", ".join(_LAST_ANALYSIS_PARTIAL_PROBLEMS) or _LAST_ANALYSIS_FAILURE_REASON,
+                    )
+                    return 1
         else:
             logger.info("설정상 분석을 바로 실행하지 않음 (RUN_IMMEDIATELY=false)")
 

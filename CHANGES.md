@@ -333,3 +333,25 @@ AI Studio의 모델별 무료 한도(하루/분당)에 맞춰 일마다 모델�
 - `balance_sources`: 새 기사가 250건을 넘으면 언론사별로 고르게, 새 기사부터 AI에 넘겨요. 전에는 목록 맨 뒤인 블룸버그가 먼저 잘렸어요.
 - AI 호출 수는 그대로예요. 쉬는 시간(23~6시)에 나온 기사는 전처럼 아침에 와요.
 - 왜: 12/17 새벽 삼성전자 텍사스 1,330억 달러 투자 기사가 속보가 아닌 일반 기사로 분류됐어요.
+
+## 41. 길고 지저분한 MSN 링크 줄이기
+
+- `news_alert/bot.py` (`short_url`): `%EC%82%BC…`처럼 길게 깨져 보이던 MSN 기사 주소를 `https://www.msn.com/ko-kr/news/other/ar-기사번호`로 줄여요. 속보·뉴스 모음·아침 브리핑 모두 적용돼요.
+- 링크를 제목 뒤에 숨기지는 않았어요. 숨기면 누를 때마다 "Open this link?" 확인창이 떠요(7번 참고).
+- 왜: 속보와 뉴스 모음이 링크 때문에 너저분해 보인다고 하셔서요.
+
+## 42. GitHub 예약 대신 Run workflow 버튼으로만 실행
+
+- `.github/workflows/00-daily-analysis.yml`: `schedule`을 빼고 `workflow_dispatch`만 남겼어요. 평일 06:30에 cron-job.org가 버튼을 대신 눌러요(`ACTIONS_SETUP.md`).
+- 왜: GitHub 예약은 몇 시간씩 늦게 돌 때가 많아서요.
+
+## 43. 관심종목·주요관심사를 Secrets에서 읽기
+
+- 워크플로에 적혀 있던 관심종목(`DEFAULT_STOCK_LIST`)을 지우고 Secret `STOCK_LIST`만 읽어요(36번을 되돌림). 주요관심사는 새 Secret `NEWS_INTERESTS`에서 읽어요.
+- `news_alert/bot.py` (`active_tracks`), `src/morning_brief.py`: 적힌 주제만 추적하고, 미리 만들어 둔 주제가 아니면 이름으로 새로 찾아요. 값이 없으면(PC) 예전처럼 세 주제를 모두 봐요.
+- 공개 저장소라 실행 기록의 종목 코드와 관심사 낱말을 가리고, 보고서 파일은 비공개 저장소일 때만 올려요.
+
+## 44. 하나라도 실패하면 텔레그램으로 알리기
+
+- 워크플로 `notify-failure`: "실패" 한 줄과 실행 기록 링크를 보내요.
+- `main.py` (`FAIL_ON_PARTIAL`), `src/core/pipeline.py`: 전에는 종목 일부나 텔레그램 발송이 실패해도 GitHub에 '성공'으로 남았어요. 이제 실패로 표시해요. 밤사이 뉴스 고르기 실패도 마찬가지예요.

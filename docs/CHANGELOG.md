@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [改进] 每日分析工作流移除 `schedule`，仅保留 `workflow_dispatch`（由外部定时服务触发）；自选股与重点关注主题改为只从 Secrets `STOCK_LIST`、`NEWS_INTERESTS` 读取，公开仓库不再上传报告 artifact。
+- [新功能] 每日分析任一环节失败时向 Telegram 发送失败提示及运行链接；新增 `FAIL_ON_PARTIAL`（默认关闭），部分股票、大盘复盘或 Telegram 推送失败时以退出码 1 结束。
+- [修复] 新闻提醒与晨间简报缩短过长的 MSN 链接。
 - [改进] 新闻提醒可识别标题仅写“삼성”/“Samsung”的三星电子新闻（排除关联公司），新增半导体投资与工厂检索，并在候选新闻过多时按媒体均衡分配。
 - [修复] Telegram 旧版 Markdown 不再转义 `]`、`(`、`)`，避免消息中显示多余的反斜杠。
 - [改进] 每日分析工作流内置默认自选股与备用模型，未配置 Repository Variables 时也可直接运行；已有 Variables 仍优先。

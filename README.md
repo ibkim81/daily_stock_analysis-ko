@@ -18,7 +18,7 @@
 - 기본값을 바꿨어요.
   - AI 모델: Gemini 무료 등급에서 쓸 수 있는 `gemini-3-flash-preview` (원본 기본값 `gemini-3.1-pro-preview`는 무료 등급에서 쓸 수 없어요)
   - 보고서 언어: 한국어(`ko`)
-  - GitHub Actions 자동 실행: 한국 시간 평일 오전 8시
+  - GitHub Actions: 예약 없이 Run workflow 버튼으로 실행 (정해진 시각에는 cron-job.org가 버튼을 대신 누름)
 
 ## 빠른 시작 (Windows)
 
@@ -113,26 +113,16 @@ cp .env.example .env
 2. **새 웹후크**를 만들고 보낼 채널을 고른 뒤 **웹후크 URL 복사**를 눌러요.
 3. 복사한 주소를 `DISCORD_WEBHOOK_URL`에 넣어요.
 
-## GitHub Actions로 매일 아침 8시에 자동 실행하기
+## GitHub Actions로 평일 아침 6시 30분에 실행하기
 
-내 컴퓨터를 켜 두지 않아도 GitHub가 매일 대신 실행해 줘요.
+내 컴퓨터를 켜 두지 않아도 GitHub가 대신 실행해 줘요. GitHub 자체 예약은 몇 시간씩 늦을 때가 많아서, cron-job.org가 정해진 시각에 **Run workflow** 버튼을 대신 누르게 해요.
 
-1. 이 저장소 오른쪽 위의 **Fork**를 눌러 내 계정으로 복사해요.
-2. 내 포크에서 **Settings → Secrets and variables → Actions → New repository secret**으로 아래 값을 하나씩 등록해요.
-   - `GEMINI_API_KEY` (필수)
-   - `STOCK_LIST` (필수, 예: `005930.KS,000660.KS`)
-   - `TAVILY_API_KEYS` (선택)
-   - `DISCORD_WEBHOOK_URL` (선택)
-3. 내 포크의 **Actions** 탭으로 가서 워크플로 사용 버튼(I understand my workflows, go ahead and enable them)을 눌러 켜요.
-4. 바로 확인하고 싶으면 Actions 탭에서 **매일 주식 분석 → Run workflow**를 눌러요. 주말에 시험할 때는 `강제 실행` 칸을 체크하세요.
+1. 이 저장소 오른쪽 위의 **Fork**를 눌러 내 계정으로 복사하고, **Actions** 탭에서 워크플로를 켜요.
+2. **Settings → Secrets and variables → Actions → Repository secrets**에 5개를 넣어요: `GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `STOCK_LIST`, `NEWS_INTERESTS`
+3. Actions 탭에서 **매일 주식 분석 → Run workflow**로 한 번 시험해요. 휴장일에 시험할 때는 `강제 실행` 칸을 체크하세요.
+4. 토큰을 만들고 cron-job.org에 알람을 걸어요.
 
-알아 두면 좋은 점:
-
-- 실행 시각은 한국 시간 월~금 오전 8시예요(`cron: '0 23 * * 0-4'`, UTC 기준 일~목 23시). GitHub 사정으로 몇 분에서 수십 분 늦게 시작될 수 있어요.
-- 휴장일에는 분석을 건너뛰어요. 장이 열리기 전이라 전 거래일 데이터로 분석해요.
-- 보고서 언어(`ko`)와 AI 모델(`gemini-3-flash-preview`)은 기본으로 설정되어 있어요. 바꾸고 싶으면 **Variables** 탭에 `REPORT_LANGUAGE`, `GEMINI_MODEL`을 등록하면 됩니다.
-- 시장 전체 리뷰는 기본이 중국 시장(`cn`)이에요. 한국 시장으로 보려면 Variables에 `MARKET_REVIEW_REGION`을 `kr`로 등록하세요.
-- 공개 저장소에 60일 동안 아무 변화가 없으면 GitHub가 예약 실행을 멈춰요. 그때는 Actions 탭에서 다시 켜면 됩니다.
+Secrets에 넣을 값, 토큰 만드는 순서, cron-job.org 설정 표는 [ACTIONS_SETUP.md](ACTIONS_SETUP.md)에 있어요. 하나라도 실패하면 텔레그램으로 "실패"와 실행 기록 링크가 와요.
 
 ## 더 알아보기
 
@@ -146,3 +136,10 @@ cp .env.example .env
 ## 라이선스
 
 MIT 라이선스예요. 원작자 ZhuLinsen의 저작권 표시가 담긴 [LICENSE](LICENSE) 파일을 그대로 유지하고 있어요.
+
+## 작업 기록
+
+### 2026-12-18
+
+- 한 일: 길게 깨져 보이던 MSN 링크를 줄였어요. 아침 브리핑을 GitHub 예약 대신 Run workflow 버튼으로만 돌게 바꾸고, 관심종목·주요관심사를 Secrets에서 읽고, 실패하면 텔레그램으로 알리게 했어요.
+- 다음에 할 일: Secrets 넣기 → Run workflow로 시험 → 토큰 만들기 → cron-job.org에 평일 06:30 알람 걸기. 첫 자동 실행이 제시간에 왔는지 확인하기.

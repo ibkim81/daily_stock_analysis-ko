@@ -4128,6 +4128,7 @@ class StockAnalysisPipeline:
                             channel.value,
                             _send_telegram_report,
                         )
+                        self.telegram_report_sent = channel_success
                         non_wechat_success = channel_success or non_wechat_success
                         _record_channel_result(
                             channel.value,

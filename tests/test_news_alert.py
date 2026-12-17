@@ -3,6 +3,8 @@
 
 from datetime import datetime, timedelta, timezone
 
+import sys
+
 import pytest
 
 import news_alert.bot as nb
@@ -190,14 +192,83 @@ def test_compose_splits_only_between_items_and_keeps_every_id():
     assert [i for _, ids in out for i in ids] == list(range(30))
 
 
+def test_msn_links_are_shortened_and_others_kept():
+    short = "https://www.msn.com/ko-kr/news/other/ar-AA2jKydL"
+    long = "https://www.msn.com/ko-kr/money/%EC%9D%BC%EB%B0%98/%EC%82%BC%EC%84%B1-hbm/ar-AA2jKydL"
+    assert nb.short_url(long) == nb.short_url(long + "?ocid=x") == nb.short_url(short) == short
+    for other in ("https://www.mk.co.kr/news/stock/12236324", "https://www.msn.com/ko-kr/money", ""):
+        assert nb.short_url(other) == other
+    row = {"id": 1, "track": "watch", "stock": "삼성전자", "source": "언론", "title": "제목", "url": long}
+    text = nb.compose([row], datetime(2026, 12, 17, 9, 0, tzinfo=nb.KST))[0][0]
+    assert short in text and "%EC" not in text
+
+
 def test_github_runs_only_the_morning_brief():
     import yaml
 
     wf_dir = nb.ROOT / ".github" / "workflows"
     assert not (wf_dir / "news-alert.yml").exists()
     wf = yaml.safe_load((wf_dir / "00-daily-analysis.yml").read_text(encoding="utf-8"))
-    assert [c["cron"] for c in wf[True]["schedule"]] == ["0 23 * * 0-4"]
-    assert list(wf["jobs"]) == ["analyze"]
+    assert list(wf[True]) == ["workflow_dispatch"]  # GitHub 예약은 쓰지 않음
+    assert list(wf["jobs"]) == ["analyze", "notify-failure"]
+
+    steps = {step["name"]: step for step in wf["jobs"]["analyze"]["steps"]}
+    for name in ("밤사이 뉴스 모으기", "주식 분석 실행"):
+        for key in ("STOCK_LIST", "NEWS_INTERESTS", "GEMINI_API_KEY"):
+            assert steps[name]["env"][key] == f"${{{{ secrets.{key} }}}}"
+    assert steps["빠진 것 확인"]["if"] == "always() && steps.news.outcome == 'failure'"
+    assert wf["jobs"]["notify-failure"]["if"] == "always() && needs.analyze.result != 'success'"
+
+
+def test_interests_choose_tracks_and_unknown_names_become_new_ones(monkeypatch):
+    monkeypatch.delenv("NEWS_INTERESTS", raising=False)
+    assert nb.active_tracks() == nb.TRACKS
+    monkeypatch.setenv("NEWS_INTERESTS", "브룩필드, 2차전지  보조금\n브룩필드;자본시장 대전환,")
+    brookfield, battery, kim = nb.active_tracks()
+    assert brookfield is nb.BROOKFIELD_TRACK and kim is nb.KIM_TRACK
+    assert battery.label == "🔖 2차전지 보조금"
+    assert battery.keywords.search("정부, 보조금 늘려 2차전지 지원") and not battery.keywords.search("2차전지 수출")
+
+
+def test_custom_interest_reaches_the_morning_brief_and_others_are_dropped(offline, monkeypatch):
+    from src import morning_brief
+
+    feeds, calls, sent = offline
+    monkeypatch.setenv("NEWS_INTERESTS", "원전 수출")
+    feeds["watch"] = [_item("체코 원전 수출 계약")]  # 시험용 collect 는 모르는 피드를 watch 로 돌려준다
+    feeds["miri"] = [_item("미리캐피탈, 지분 5% 신고")]
+    nb.run_once(dry_run=False, collect_only=True)
+    assert [titles for _, titles in calls["analyze"]] == [["체코 원전 수출 계약"]]
+    text = "\n".join(morning_brief.build_kim_section())
+    assert "🔖 원전 수출" in text and "미리캐피탈" not in text and "브룩필드" not in text
+
+
+def test_collect_only_exits_with_failure_when_ai_selection_failed(offline, monkeypatch):
+    feeds, calls, sent = offline
+    feeds["general"] = [_item("금리 결정")]
+    monkeypatch.setattr(sys, "argv", ["news_alert", "--collect-only"])
+    nb.main()  # 정상이면 그냥 끝남
+
+    def broken(items, sent):
+        raise RuntimeError("한도 초과")
+
+    monkeypatch.setattr(nb, "select_general", broken)
+    feeds["general"] = [_item("환율 급등")]
+    with pytest.raises(SystemExit) as stop:
+        nb.main()
+    assert stop.value.code == 1
+
+
+def test_partial_failures_are_reported():
+    import main
+    from types import SimpleNamespace as NS
+
+    common = dict(stock_codes=["A", "B"], expect_stocks=True, expect_market=True, expect_telegram=True)
+    assert main._collect_partial_problems(
+        results=[1, 2], pipeline=NS(telegram_report_sent=True), market_report="리뷰", **common) == []
+    assert main._collect_partial_problems(
+        results=[1], pipeline=NS(telegram_report_sent=False), market_report="", **common
+    ) == ["종목 1개 분석 실패", "시장 전체 리뷰 실패", "텔레그램 발송 실패"]
 
 
 def test_morning_collect_takes_overnight_news_but_longer_for_tracked_topics(offline):

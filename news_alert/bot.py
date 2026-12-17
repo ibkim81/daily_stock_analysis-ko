@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import logging
@@ -175,6 +176,34 @@ KIM_FEEDS = list(KIM_TRACK.feeds)
 KIM_KEYWORDS = KIM_TRACK.keywords
 
 
+def _custom_track(name: str) -> Track:
+    """사용자가 적은 주제 이름만으로 만드는 추적 주제. 기사에 이름의 낱말이 모두 있어야 후보가 된다."""
+    words = "".join(f"(?=.*{re.escape(w)})" for w in name.split())
+    return Track(
+        key="topic-" + hashlib.sha1(name.lower().encode("utf-8")).hexdigest()[:10],
+        label=f"🔖 {name}",
+        feeds=(("", _bing(name, last_24h=True)), ("", _bing(name))),
+        keywords=re.compile(words, re.IGNORECASE | re.DOTALL),
+        relevance=f"'{name}'을(를) 중심으로 다룬, 한국 주식 투자자에게 의미 있는 새 소식",
+        background="따로 확인해 둔 배경 사실은 없다. 기사에 나온 내용만 쓴다.",
+        focus=f"'{name}' 주제를 추적하는 개인 투자자용 브리핑. points 에는 회사명·금액·일정·숫자를 기사에 나온 대로 담는다.",
+    )
+
+
+def active_tracks() -> tuple[Track, ...]:
+    """추적할 주요관심사. NEWS_INTERESTS(쉼표·세미콜론·줄바꿈으로 구분)에 적은 순서대로 고른다.
+
+    미리 만들어 둔 주제(TRACKS)와 이름이 맞으면 그 설정을 쓰고, 아니면 이름으로 새 주제를 만든다.
+    값이 없으면 TRACKS 를 모두 쓴다.
+    """
+    names = [" ".join(n.split()) for n in re.split(r"[,;\n]+", os.getenv("NEWS_INTERESTS", ""))]
+    picked: dict[str, Track] = {}
+    for name in filter(None, names):
+        track = next((t for t in TRACKS if t.keywords.search(name)), None) or _custom_track(name)
+        picked.setdefault(track.key, track)
+    return tuple(picked.values()) or TRACKS
+
+
 def _env_int(name: str, default: int) -> int:
     try:
         return int(os.getenv(name, default))
@@ -327,6 +356,12 @@ def _parse_dt(entry) -> Optional[datetime]:
     return datetime(*st[:6], tzinfo=timezone.utc)
 
 
+def short_url(url: str) -> str:
+    """한글 제목이 %EC%82%BC… 로 길게 붙는 MSN 주소를 기사 번호만 남겨 줄인다. 다른 주소는 그대로."""
+    m = re.match(r"https?://(?:www\.)?msn\.com/([a-z]{2}-[a-z]{2})/(?:[^?#]*/)?(ar-\w+)/?(?:[?#]|$)", url or "", re.I)
+    return f"https://www.msn.com/{m.group(1)}/news/other/{m.group(2)}" if m else url
+
+
 def fetch_feed(source: str, url: str) -> list[Item]:
     try:
         r = requests.get(url, headers=UA, timeout=10)
@@ -346,7 +381,7 @@ def fetch_feed(source: str, url: str) -> list[Item]:
         src = source
         if via_bing:
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(link).query)
-            link = (qs.get("url") or [link])[0]
+            link = short_url((qs.get("url") or [link])[0])
             bsrc = e.get("news_source") or (e.get("source") or {}).get("title", "")
             src = src or re.sub(r"\s+on MSN$", "", str(bsrc)).strip()
         if via_gnews:
@@ -870,12 +905,12 @@ def fmt_general(d: dict) -> str:
     msg = f"• <b>[{e(d['source'])}]</b> {e(d['title'])}"
     if d["source"] == "Bloomberg" and d["title"] != d["orig_title"]:
         msg += f"\n<i>{e(d['orig_title'])}</i>"
-    return msg + f"\n{e(d['url'])}"
+    return msg + f"\n{e(short_url(d['url']))}"
 
 
 def fmt_watch(d: dict) -> str:
     e = html.escape
-    return f"• <b>{e(d['stock'])}</b> [{e(d['source'])}] {e(d['title'])}\n{e(d['url'])}"
+    return f"• <b>{e(d['stock'])}</b> [{e(d['source'])}] {e(d['title'])}\n{e(short_url(d['url']))}"
 
 
 def fmt_topic(d: dict) -> str:
@@ -895,7 +930,7 @@ def fmt_topic(d: dict) -> str:
             # 링크를 글자 뒤에 숨기면 텔레그램이 "Open this link?" 확인창을 띄우므로 주소를 그대로 노출
             parts.append(f"📰 [{e(a['source'])}] {e(a['title'])}")
             if is_direct_url(a.get("url")):
-                parts.append(e(a["url"]))
+                parts.append(e(short_url(a["url"])))
         text = "\n".join(parts)
         if len(text) <= MESSAGE_LIMIT - 200 or not points:
             return text
@@ -914,7 +949,7 @@ def compose(
     head = f"{title} {now_kst.month}/{now_kst.day}({'월화수목금토일'[now_kst.weekday()]}) {now_kst:%H:%M}"
     sections = (
         [("watch", WATCH_NEWS_LABEL, fmt_watch)]
-        + [(t.key, t.label, fmt_topic) for t in TRACKS]
+        + [(t.key, t.label, fmt_topic) for t in {t.key: t for t in active_tracks() + TRACKS}.values()]
         + [("general", GENERAL_LABEL, fmt_general)]
     )
     out: list[tuple[str, list[int]]] = []
@@ -1161,7 +1196,8 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
         return True
 
     general = dedupe(collect(GENERAL_FEEDS))
-    searched = {t.key: dedupe(collect(list(t.feeds))) for t in TRACKS}
+    tracks = active_tracks()
+    searched = {t.key: dedupe(collect(list(t.feeds))) for t in tracks}
     quotes = fetch_quotes(store)
     stock_names = [q["name"] for q in quotes if q["name"] != q["code"]]  # 이름을 모르면 검색하지 않음
     stock_names = list(dict.fromkeys(t for n in stock_names for t in title_names(n)))
@@ -1213,7 +1249,7 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
     def company_only(it: Item) -> bool:
         return any(n in it.title for n in stock_names) and not COMMITTEE_WORDS.search(it.title)
 
-    for t in TRACKS:
+    for t in tracks:
         pool = dedupe(searched[t.key] + [it for it in general if t.keywords.search(it.title)])
         cands = [
             it for it in pool
@@ -1225,7 +1261,7 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
     # 관심종목: 제목에 종목 이름이나 별칭(STOCK_ALIASES)이 있는 기사(종목 검색 결과 + 일반 피드)
     topic_keys = {it.key for it in topic_news}
     new_watch = [
-        it for it in dedupe(topic_news + stock_news + general + searched[KIM_TRACK.key])
+        it for it in dedupe(topic_news + stock_news + general + searched.get(KIM_TRACK.key, []))
         if (it.key in topic_keys or about_stock(it.title)) and fresh(it, watch_from) and it.key not in taken
     ]
     taken.update(it.key for it in new_watch)
@@ -1234,10 +1270,10 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
         "새 기사: 일반 %d건, 관심종목 %d건, %s",
         len(new_general),
         len(new_watch),
-        ", ".join(f"{t.label.split(' ', 1)[1]} 후보 {len(per_track[t.key])}건" for t in TRACKS),
+        ", ".join(f"{t.label.split(' ', 1)[1]} 후보 {len(per_track[t.key])}건" for t in tracks),
     )
 
-    for t in TRACKS:
+    for t in tracks:
         run_track(t, per_track[t.key], store)
     run_watch(new_watch, quotes, store)
     store.set_meta("last_track_ts", str(now.timestamp()))
@@ -1247,6 +1283,17 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
         logger.info("모으기만 함: 보낼 소식 %d건을 아침 브리핑에 넘김", len(store.outbox()))
         return True
     return flush(store, tg, now, quotes)
+
+
+class _ErrorCounter(logging.Handler):
+    """AI 선별 실패처럼 기록만 남기고 넘어간 오류도 세어 둔다(아침 모으기를 실패로 알리기 위해)."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.ERROR)
+        self.count = 0
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.count += 1
 
 
 def main() -> None:
@@ -1274,6 +1321,10 @@ def main() -> None:
     logging.getLogger("LiteLLM").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
+    errors = _ErrorCounter()
+    if args.collect_only:
+        logger.addHandler(errors)
+
     while True:
         ok = False
         try:
@@ -1283,7 +1334,7 @@ def main() -> None:
         except Exception:  # noqa: BLE001
             logger.exception("실행 중 오류")
         if not args.loop or args.init:
-            if not ok:  # GitHub Actions 에서 실패로 보이게
+            if not ok or errors.count:  # GitHub Actions 에서 실패로 보이게
                 raise SystemExit(1)
             break
         time.sleep(args.loop)

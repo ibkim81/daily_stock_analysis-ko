@@ -436,22 +436,7 @@ git push
 
 ### Schedule Details
 
-Default configuration: **Monday to Friday, 18:00 Beijing Time** auto-execution
-
-Modify time: Edit cron expression in `.github/workflows/00-daily-analysis.yml`:
-
-```yaml
-schedule:
-  - cron: '0 10 * * 1-5'  # UTC time, +8 = Beijing time
-```
-
-Common cron examples:
-| Expression | Description |
-|--------|------|
-| `'0 10 * * 1-5'` | Mon-Fri 18:00 (Beijing) |
-| `'30 7 * * 1-5'` | Mon-Fri 15:30 (Beijing) |
-| `'0 10 * * *'` | Daily 18:00 (Beijing) |
-| `'0 2 * * 1-5'` | Mon-Fri 10:00 (Beijing) |
+`.github/workflows/00-daily-analysis.yml` has no `schedule` trigger; it only runs through **Run workflow** (`workflow_dispatch`). To run it at a fixed time, let an external service such as cron-job.org call the dispatch API. See [ACTIONS_SETUP.md](../ACTIONS_SETUP.md) (Korean).
 
 ### Modify Watchlist
 
