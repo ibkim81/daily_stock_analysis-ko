@@ -20,12 +20,13 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
 NA = "확인 못 함"
+KST = timezone(timedelta(hours=9))  # GitHub 컴퓨터는 UTC 라서, 날짜는 늘 한국 시간으로 적는다
 
 # 오늘 자세: (표시 이름, Yahoo 기호)
 POSTURE_INDICES: Tuple[Tuple[str, str], ...] = (
@@ -109,7 +110,9 @@ def _yf_history(symbol: str, period: str = "1y"):
     hist = yf.Ticker(symbol).history(period=period, interval="1d", auto_adjust=False)
     if hist is None or hist.empty:
         return None
-    return hist.dropna(subset=["Close"])
+    from data_provider.kr_index_fill import fill_missing_kr_index_rows
+
+    return fill_missing_kr_index_rows(hist, symbol).dropna(subset=["Close"])
 
 
 def _yf_news(symbol: str) -> List[Dict[str, Any]]:
@@ -301,7 +304,7 @@ def build_morning_brief(
         # 테스트처럼 데이터 함수를 바꿔 끼운 경우에는 인터넷이 필요한 김용범호 섹션을 끔
         include_kim = kim_section_enabled() and history_fetcher is _yf_history
     kim_section_builder = kim_section_builder or build_kim_section
-    now = now or datetime.now()
+    now = now or datetime.now(KST)
     cache: Dict[str, Any] = {}
 
     def hist(symbol: str):
@@ -503,7 +506,11 @@ def build_news_section() -> List[str]:
         lines += [f"　• {d['stock']} [{d['source']}] [{_link_text(d['title'])}](<{d['url']}>)" for d in watch]
     if rows:
         lines += ["", "**📰 밤사이 주요기사**"]
-        lines += [f"　• [{d['source']}] [{_link_text(d['title'])}](<{d['url']}>)" for d in rows]
+        for d in rows:
+            mark = f"{nb.IMPORTANT_MARK} " if d.get("industry") else ""
+            lines.append(f"　• {mark}[{d['source']}] [{_link_text(d['title'])}](<{d['url']}>)")
+            if nb.why_line(d):
+                lines.append(f"　　→ {_link_text(nb.why_line(d))}")
     return lines
 
 
@@ -532,7 +539,7 @@ def build_kim_section(max_topics: int = KIM_MAX_TOPICS, lookback_hours: int = KI
         keys = [t.key for t in nb.active_tracks()]
     except Exception as exc:  # 뉴스 봇을 못 불러와도 브리핑 전체는 보냄
         logger.warning("[아침 브리핑] 주요관심사 불러오기 실패: %s", exc)
-        keys = ["kim", "miri", "brookfield"]
+        keys = ["kim", "miri", "brookfield", "palliser"]
     if os.getenv("MORNING_BRIEF_MIRI", "true").strip().lower() in {"0", "false", "no", "off"}:
         keys = [k for k in keys if k != "miri"]
     lines: List[str] = []

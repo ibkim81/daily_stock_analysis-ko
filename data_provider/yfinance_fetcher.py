@@ -32,6 +32,7 @@ from tenacity import (
 )
 
 from .base import BaseFetcher, DataFetchError, STANDARD_COLUMNS, _is_hk_market, is_bse_code
+from .kr_index_fill import NAVER_INDEX, fill_missing_kr_index_rows
 from .realtime_types import UnifiedRealtimeQuote, RealtimeSource
 from .us_index_mapping import get_us_index_yf_symbol, is_us_stock_code
 from .yfinance_fundamental_adapter import _safe_float
@@ -320,7 +321,9 @@ class YfinanceFetcher(BaseFetcher):
         """
         ticker = yf.Ticker(yf_code)
         # 등락률 계산을 위해 최근 이틀 데이터 사용
-        hist = ticker.history(period='2d')
+        # 한국 지수는 Yahoo 가 최근 종가를 비워 두는 날이 있어, 넉넉히 받아 빈 날을 채운 뒤 마지막 이틀을 씀
+        hist = ticker.history(period='5d' if yf_code in NAVER_INDEX else '2d')
+        hist = fill_missing_kr_index_rows(hist, yf_code)
         if hist.empty:
             return None
         today_row = hist.iloc[-1]

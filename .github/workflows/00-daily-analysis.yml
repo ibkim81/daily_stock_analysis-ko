@@ -34,6 +34,8 @@ jobs:
     environment: STOCK_LIST
     # 작업이 멈춰 버리지 않도록 제한 시간 설정
     timeout-minutes: ${{ fromJSON(vars.ANALYSIS_TIMEOUT_MINUTES || '90') }}
+    outputs:
+      partial: ${{ steps.analysis.outputs.partial }}  # 브리핑은 만들었지만 빠진 것 (예: 종목 2개 분석 실패)
     
     steps:
       # 공개 저장소의 실행 기록은 다른 사람도 볼 수 있어서, 관심종목 코드와 관심사 낱말은 *** 로 가림
@@ -110,7 +112,9 @@ jobs:
         run: python -m news_alert --collect-only
 
       - name: 주식 분석 실행
+        id: analysis
         env:
+          TZ: Asia/Seoul  # 보고서 날짜가 한국 시간으로 나오게 (기본은 UTC 라 아침에는 하루 전 날짜가 됨)
           # ==========================================
           # AI 설정
           # ==========================================
@@ -669,12 +673,15 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_MESSAGE_THREAD_ID: ${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PARTIAL: ${{ needs.analyze.outputs.partial }}
         run: |
           if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
             echo "::error::TELEGRAM_BOT_TOKEN 또는 TELEGRAM_CHAT_ID가 없어 실패 알림을 보내지 못했어요."
             exit 1
           fi
-          args=(--data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=실패
+          title="실패"
+          [ -z "$PARTIAL" ] || title="⚠️ 아침 브리핑에 빠진 것이 있어요: $PARTIAL"
+          args=(--data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=$title
           $RUN_URL")
           if [ -n "$TELEGRAM_MESSAGE_THREAD_ID" ]; then
             args+=(--data-urlencode "message_thread_id=$TELEGRAM_MESSAGE_THREAD_ID")

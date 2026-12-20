@@ -23,6 +23,7 @@ import hashlib
 import html
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -169,7 +170,32 @@ BROOKFIELD_TRACK = Track(
     ),
 )
 
-TRACKS: tuple[Track, ...] = (KIM_TRACK, MIRI_TRACK, BROOKFIELD_TRACK)
+# 사용자 요청(2026-12-19): 신세계 지분을 산 행동주의 펀드 팰리서캐피탈도 별도 칸으로 추적
+PALLISER_TRACK = Track(
+    key="palliser",
+    label="📣 팰리서캐피탈 동향",
+    feeds=(
+        ("", _bing("팰리서캐피탈", last_24h=True)),
+        ("", _bing("팰리서캐피털", last_24h=True)),
+        ("", _bing("팰리서 행동주의")),
+        ("", _bing("팰리서 신세계")),
+        ("", _bing("Palliser Capital Korea")),
+    ),
+    keywords=re.compile(r"팰리서|팔리서|Palliser\s+Capital", re.IGNORECASE),
+    relevance=(
+        "영국계 행동주의 투자회사 팰리서캐피탈(Palliser Capital)의 한국 기업 지분 매입·매각, 주주서한·주주제안, "
+        "요구에 대한 회사 쪽 답변, 주주총회 표 대결 소식. 한국과 무관한 해외 투자 소식과 이름만 스쳐 나오는 기사는 제외"
+    ),
+    background="팰리서캐피탈(Palliser Capital)은 영국계 행동주의 투자회사다.",
+    focus=(
+        "팰리서캐피탈의 한국 투자를 추적하는 개인 투자자용 브리핑. points 에는 대상 종목명, 지분율·금액, "
+        "요구 사항, 회사 쪽 반응, 주주총회 등 일정을 기사에 나온 대로 담는다. "
+        "팰리서의 주장(목표 주가·상승 여력 등)과 확인된 사실을 구분해서 쓴다. "
+        "impact 에는 해당 종목과 비슷한 처지의 종목에 주는 의미를 쓴다."
+    ),
+)
+
+TRACKS: tuple[Track, ...] = (KIM_TRACK, MIRI_TRACK, BROOKFIELD_TRACK, PALLISER_TRACK)
 
 # 예전 이름 호환
 KIM_FEEDS = list(KIM_TRACK.feeds)
@@ -213,6 +239,8 @@ def _env_int(name: str, default: int) -> int:
 
 MAX_GENERAL_PER_RUN = _env_int("NEWS_ALERT_MAX_PER_RUN", 5)
 MIN_SCORE = _env_int("NEWS_ALERT_MIN_SCORE", 7)
+MIN_GENERAL_SCORE = _env_int("NEWS_ALERT_GENERAL_MIN_SCORE", 8)   # 주요기사는 기준을 더 높게(하루 수백 건이 뽑히지 않게)
+REPEAT_HOURS = _env_int("NEWS_ALERT_REPEAT_HOURS", 48)            # 이 시간 안에 고른 소식과 같은 사건이면 다시 보내지 않음
 MAX_AGE_HOURS = _env_int("NEWS_ALERT_MAX_AGE_HOURS", 6)
 DB_PATH = ROOT / "data" / "news_alert.db"
 
@@ -249,6 +277,11 @@ class Store:
             "CREATE TABLE IF NOT EXISTS sent (id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "track TEXT, title TEXT, ts REAL)"
         )
+        # 같은 사건 묶음 번호(event)와 속보였는지(breaking). 예전 기록 파일에는 없던 칸이라 있으면 건너뜀
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(sent)")}
+        for name in ("event", "breaking"):
+            if name not in columns:
+                self.db.execute(f"ALTER TABLE sent ADD COLUMN {name} INTEGER")
         # 마지막으로 처리한 시각 등 작은 기록
         self.db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
         # 김용범호·미리캐피탈 요약 보관 (아침 브리핑이 AI를 다시 부르지 않고 가져다 씀)
@@ -273,16 +306,38 @@ class Store:
         self.db.execute("DELETE FROM seen WHERE ts < ?", (now - 14 * 86400,))
         self.db.commit()
 
-    def add_sent(self, track: str, title: str) -> None:
-        self.db.execute("INSERT INTO sent (track, title, ts) VALUES (?, ?, ?)", (track, title, time.time()))
+    def add_sent(self, track: str, title: str, event: Optional[int] = None, breaking: bool = False) -> int:
+        """고른 소식을 기록하고 사건 번호를 돌려준다. event 가 없으면 새 사건이다."""
+        cur = self.db.execute(
+            "INSERT INTO sent (track, title, ts, event, breaking) VALUES (?, ?, ?, ?, ?)",
+            (track, title, time.time(), event, int(breaking)),
+        )
+        if event is None:
+            event = cur.lastrowid
+            self.db.execute("UPDATE sent SET event=? WHERE id=?", (event, event))
+        self.db.commit()
+        return event
+
+    def forget_sent(self, track: str, titles: list[str]) -> None:
+        """골랐지만 보내지 않고 버린 소식은 '보낸 소식'에서 빼서, 뒤에 나온 같은 사건 기사를 막지 않게 한다."""
+        self.db.executemany("DELETE FROM sent WHERE track=? AND title=?", [(track, t) for t in titles])
         self.db.commit()
 
-    def recent_sent(self, track: str, hours: int) -> list[str]:
+    def recent_sent(self, track: str | tuple[str, ...], hours: int) -> list[str]:
+        tracks = (track,) if isinstance(track, str) else track
         rows = self.db.execute(
-            "SELECT title FROM sent WHERE track=? AND ts>? ORDER BY ts DESC LIMIT 60",
-            (track, time.time() - hours * 3600),
+            f"SELECT title FROM sent WHERE track IN ({','.join('?' * len(tracks))}) AND ts>? ORDER BY ts DESC LIMIT 200",
+            (*tracks, time.time() - hours * 3600),
         ).fetchall()
         return [r[0] for r in rows]
+
+    def recent_events(self, hours: int) -> list[dict]:
+        """최근에 고른 소식 전부(모든 칸)."""
+        rows = self.db.execute(
+            "SELECT id, track, title, ts, COALESCE(event, id), COALESCE(breaking, 0) FROM sent WHERE ts>? ORDER BY ts",
+            (time.time() - hours * 3600,),
+        ).fetchall()
+        return [dict(zip(("id", "track", "title", "ts", "event", "breaking"), r)) for r in rows]
 
     def is_empty(self) -> bool:
         """아직 초기화(첫 실행)를 안 했는지. 첫 실행 때 기사가 0건이었어도 초기화 기록이 남으면 False."""
@@ -480,14 +535,25 @@ def select_general(items: list[Item], already_sent: list[str]) -> list[dict]:
 중요 기준(높은 점수): 코스피/코스닥·미국 증시 큰 움직임, 금리·환율·유가, 통화/재정 정책,
 정부 증시·세제 정책, 대형 기업(반도체·2차전지·자동차 등) 실적/대형 투자/M&A,
 수출입 통계, 글로벌 거시 이벤트(연준·중국·관세), 시장 구조 변화.
+산업 뉴스도 똑같이 중요하다: 시장 전체를 움직이지 않아도 특정 상장 업종의 실적·투자·수요·규제에 뚜렷한 영향을 주면 높은 점수.
+  (예: 대형 발전·인프라 사업의 금융 주선·착공·수주, 보험료·전기요금·운임·원자재·제품 가격의 인상·인하,
+  업황을 바꾸는 규제·보조금·증설·감산. 호재와 악재 모두)
 낮은 점수: 홍보성 기사, 상품 출시, 인사·행사·스폰서, 생활/부동산 팁, 칼럼성 잡담, 지엽적 지역 뉴스.
 
 규칙:
 - 같은 사건을 다룬 기사가 여럿이면 가장 좋은 하나만 고른다.
 - 최근 이미 보낸 기사와 같은 사건이면 고르지 않는다(새로운 큰 진전이 있을 때만 예외).
-- importance 1~10 점, {MIN_SCORE}점 이상만 포함, 최대 {MAX_GENERAL_PER_RUN}개, 중요도 순 정렬.
-- 9~10점은 '속보'로 휴대폰을 바로 울린다. 시장 전체를 움직일 방금 일어난 일에만 준다
-  (예: 기준금리 결정, 지수 급락·서킷브레이커, 전쟁·대형 제재, 초대형 실적 충격·M&A). 해설·전망·통계 기사는 최대 8점.
+- importance 1~10 점, {MIN_GENERAL_SCORE}점 이상만 포함, 최대 {MAX_GENERAL_PER_RUN}개, 중요도 순 정렬.
+- 9~10점은 '속보'로 휴대폰을 바로 울린다. 업종 소식이 아니라 시장 전체를 움직일 방금 일어난 일에만 준다
+  (예: 기준금리 결정, 지수 급락·서킷브레이커, 전쟁·대형 제재, 초대형 실적 충격·M&A).
+- 8점은 오늘 새로 나온 주요 통계·정책 확정·대형 계약, 그리고 업종에 뚜렷한 영향을 주는 산업 뉴스에 준다.
+  요금·보험료·제품 가격·수급 전망은 제목에 구체적인 수치나 시기가 있으면 8점을 줄 수 있다.
+- 그 밖의 해설·전망·인터뷰·증권사 의견·목표주가·특징주·장중 시황은 최대 7점.
+- sector: 가장 크게 영향받는 업종(예: 태양광, 손해보험). 시장 전체 소식이면 "시장 전체".
+- industry: 특정 업종의 실적·투자·수요·규제에 뚜렷한 영향을 주는 산업 뉴스면 true(휴대폰을 바로 울린다).
+  시장 전체 소식, 한 회사에만 해당하고 업종에는 영향이 작은 소식, 영향이 불분명한 소식은 false.
+- reason: 그 업종에 왜 중요한지 40자 이내 한 구절. 호재·악재 방향이 분명하면 밝히고, 확정 전이면 미확정이라고 쓴다.
+  제목에 없는 숫자·회사 이름·사실은 쓰지 않는다.
 - ko_title: 한국어 기사면 원제 그대로, 영어 기사면 자연스러운 한국어 제목으로 번역.
 
 최근 이미 보낸 기사:
@@ -496,10 +562,10 @@ def select_general(items: list[Item], already_sent: list[str]) -> list[dict]:
 새 기사:
 {lines}
 
-JSON으로만 답하라: {{"picks": [{{"id": 번호, "importance": 점수, "ko_title": "..."}}]}}"""
+JSON으로만 답하라: {{"picks": [{{"id": 번호, "importance": 점수, "ko_title": "...", "sector": "...", "industry": true 또는 false, "reason": "..."}}]}}"""
     data = llm_json(prompt)
     picks = data.get("picks", []) if isinstance(data, dict) else []
-    picks = [p for p in picks if int(p.get("importance", 0)) >= MIN_SCORE]
+    picks = [p for p in picks if int(p.get("importance", 0)) >= MIN_GENERAL_SCORE]
     return picks[:MAX_GENERAL_PER_RUN]
 
 
@@ -744,7 +810,7 @@ def fmt_quotes(quotes: list[dict]) -> str:
         if q["price"] is None:
             lines.append(f"⚪ {name}  시세 확인 못 함")
             continue
-        mark = "🔺" if q["pct"] > 0 else "🔻" if q["pct"] < 0 else "▫️"
+        mark = "🔺" if q["pct"] > 0 else "🟢▼" if q["pct"] < 0 else "▫️"
         price = f"{q['price']:,.0f}원" if q["currency"] == "KRW" else f"{q['price']:,.2f} {q['currency']}"
         lines.append(f"{mark} {name}  {price} ({q['pct']:+.2f}%) · {q['when']}")
     return "\n".join(lines)
@@ -788,6 +854,133 @@ JSON으로만 답하라: {{"picks": [{{"id": 번호, "importance": 점수, "stoc
     names = {q["name"] for q in quotes}
     picks = [p for p in picks if int(p.get("importance", 0)) >= MIN_SCORE and p.get("stock") in names]
     return picks[:MAX_GENERAL_PER_RUN]
+
+
+# ---------------------------------------------------------------- 같은 사건 거르기
+# 선별 AI 는 '이미 보낸 기사' 긴 목록을 받아도 같은 사건을 자주 놓친다. 그래서 고른 소식마다
+# 제목이 비슷한 이전 소식 몇 개만 추려, 같은 사건인지 따로 한 번 더 묻는다.
+MAX_SIMILAR = 10            # 후보 하나에 견줄 이전 소식 수
+MIN_SIMILARITY = 0.12       # 이보다 안 닮으면 견줄 필요도 없는 새 소식
+SURE_SIMILARITY = 0.6       # AI 가 답하지 못했을 때 이만큼 닮았으면 같은 소식으로 봄
+
+
+def _bigrams(title: str) -> set[str]:
+    words = re.findall(r"[0-9a-z가-힣]+", title.lower())
+    return {w[i:i + 2] for w in words for i in range(len(w) - 1)}
+
+
+def find_similar(title: str, others: list[dict]) -> list[tuple[float, dict]]:
+    """제목이 비슷한 이전 소식(비슷한 순). 흔한 글자 조각보다 드문 조각이 겹칠수록 높은 점수(0~1)."""
+    grams = {id(o): _bigrams(o["title"]) for o in others}
+    mine = _bigrams(title)
+    weight = {
+        g: math.log(1 + (len(others) + 1) / (1 + sum(g in s for s in grams.values()))) for g in mine
+    }
+    total = sum(weight.values()) or 1.0
+    scored = [(sum(weight[g] for g in mine & grams[id(o)]) / total, o) for o in others]
+    scored = [x for x in scored if x[0] >= MIN_SIMILARITY]
+    return sorted(scored, key=lambda x: -x[0])[:MAX_SIMILAR]
+
+
+def judge_repeats(cases: list[dict]) -> dict[str, dict]:
+    """후보마다 이전 소식과 같은 사건인지, 새로 일어난 사실이 있는지 AI 한 번으로 묻는다.
+
+    cases: [{"ref", "title", "similar": [{"ref", "title"}]}]
+    돌려주는 값: {후보 ref: {"same": 이전 소식 ref 또는 None, "new_fact": 새 사실 또는 ""}}
+    """
+    blocks = "\n\n".join(
+        f"후보 {c['ref']}: {c['title']}\n이전 소식:\n" + "\n".join(f"- {s['ref']}: {s['title']}" for s in c["similar"])
+        for c in cases
+    )
+    prompt = f"""너는 뉴스 알림의 중복을 걸러 내는 편집자다. 후보마다 바로 아래 '이전 소식' 중 같은 사건이 있는지 판단하라.
+
+같은 사건이다:
+- 같은 회사·기관의 같은 결정·계약·투자·발표·실적·사고를 다룬 기사. 언론사, 표현, 강조점, 숫자 반올림이 달라도 같다.
+- 그 사건의 해설·반응·의미·전망·뒷이야기 기사.
+다른 사건이다:
+- 회사만 같고 다룬 일이 다르다. 업종이나 주제만 비슷하다. 다른 나라·기관의 결정이다.
+
+new_fact 는 같은 사건일 때만, 후보 제목에 '이전 소식' 어디에도 없는 새로 일어난 일이 있을 때만 적는다
+(예: 검토→계약 체결, 계약→취소, 금액 변경, 승인·판결). 표현이나 관점, 배경 설명, 세부 수치가 더해진 것뿐이면 빈 문자열.
+
+{blocks}
+
+모든 후보에 답하라. same 은 같은 사건인 이전 소식의 기호 하나, 없으면 null.
+JSON으로만 답하라: {{"results": [{{"id": "후보 기호", "same": "기호 또는 null", "new_fact": ""}}]}}"""
+    data = llm_json(prompt)
+    out = {}
+    for r in (data.get("results") or []) if isinstance(data, dict) else []:
+        same = r.get("same")
+        out[str(r.get("id"))] = {
+            "same": None if same in (None, "", "null") else str(same),
+            "new_fact": str(r.get("new_fact") or "").strip(),
+        }
+    return out
+
+
+def admit(drafts: list[tuple[str, dict]], store: "Store") -> None:
+    """고른 소식 중 새 소식만 '보낼 소식함'에 넣는다.
+
+    - 이미 고른 소식과 같은 사건이고 새 사실이 없으면 버린다(칸이 달라도 견준다).
+    - 새 사실이 있으면 넣되, 이미 속보로 나간 사건이면 속보로 울리지 않고 모음에 담는다.
+    - 주요관심사(김용범호 등)는 같은 주제 안에서만 견주고, 새 사실이 있으면 그대로 속보다.
+    """
+    general_tracks = ("watch", "general")
+    drafts = sorted(drafts, key=lambda d: (d[0] in general_tracks, -d[1].get("importance", 0)))
+    known = [{**e, "ref": f"P{e['id']}"} for e in store.recent_events(REPEAT_HOURS)]
+    cases = []
+    for n, (track, payload) in enumerate(drafts, 1):
+        title = payload.get("title") or payload["headline"]
+        pool = known if track in general_tracks else [k for k in known if k["track"] == track]
+        similar = find_similar(title, pool)
+        case = {"ref": f"N{n}", "title": title, "track": track, "payload": payload, "scores": similar,
+                "similar": [s for _, s in similar]}
+        cases.append(case)
+        known.append({"ref": case["ref"], "title": title, "track": track})  # 이번에 함께 고른 것끼리도 견줌
+
+    verdicts: dict[str, dict] = {}
+    for c in cases:  # 제목이 똑같으면 물어볼 것도 없이 같은 소식
+        twin = next((s for s in c["similar"] if _norm_title(s["title"]) == _norm_title(c["title"])), None)
+        if twin:
+            verdicts[c["ref"]] = {"same": twin["ref"], "new_fact": ""}
+    asked = [c for c in cases if c["similar"] and c["ref"] not in verdicts]
+    if asked:
+        try:
+            verdicts = {**judge_repeats(asked), **verdicts}
+        except Exception as e:  # noqa: BLE001 - 소식을 잃지 않게 제목이 거의 같은 것만 거르고 계속
+            logger.warning("같은 사건 확인 실패, 제목이 거의 같은 것만 거름: %s", e)
+
+    by_ref = {k["ref"]: k for k in known}
+    for c in cases:
+        track, payload = c["track"], dict(c["payload"])
+        verdict = verdicts.get(c["ref"])
+        if verdict is None:
+            best = c["scores"][0] if c["scores"] else None
+            verdict = {"same": best[1]["ref"] if best and best[0] >= SURE_SIMILARITY else None, "new_fact": ""}
+        shown = {s["ref"] for s in c["similar"]}
+        before = by_ref[verdict["same"]] if verdict["same"] in shown else None  # 목록에 없는 답은 무시
+        mine = by_ref[c["ref"]]
+        if before and not verdict["new_fact"]:
+            mine.update(event=before["event"], breaking=before["breaking"])
+            logger.info("같은 사건이라 뺌: %s ← %s", c["title"], before["title"])
+            continue
+        event = None
+        if before:
+            event = before["event"]
+            already = any(k.get("event") == event and k.get("breaking") for k in known)
+            if track in general_tracks and already:
+                payload["followup"] = True
+            # 같은 사건의 아직 안 보낸 모음 소식은 새 소식으로 바꿔 한 건만 남긴다
+            store.clear_outbox([
+                d["id"] for d in store.outbox()
+                if d.get("event") == event and d["track"] in general_tracks and not is_breaking(d)
+            ])
+        breaking = is_breaking({**payload, "track": track})
+        event = store.add_sent(track, c["title"], event, breaking)
+        mine.update(event=event, breaking=breaking)
+        store.add_outbox(track, {**payload, "event": event})
+        if track not in general_tracks:
+            store.add_digest(track, payload["headline"], {k: v for k, v in payload.items() if k != "headline"})
 
 
 # ---------------------------------------------------------------- 본문/URL 보강
@@ -896,15 +1089,27 @@ class Telegram:
 
 MESSAGE_LIMIT = 3900  # 텔레그램 한 통 최대 4096자보다 조금 작게
 GENERAL_LABEL = "📰 주요기사"
+IMPORTANT_MARK = "❗중요"  # 업종에 뚜렷한 영향을 주는 산업 뉴스
 WATCH_LABEL = "📊 관심종목"
 WATCH_NEWS_LABEL = "🗂 관심종목 새 소식"
 
 
+def why_line(d: dict) -> str:
+    """'업종: 이유' 한 줄. AI가 이유를 주지 않았으면 빈 문자열."""
+    sector, reason = (" ".join(str(d.get(k) or "").split()) for k in ("sector", "reason"))
+    if not reason:
+        return ""
+    return f"{sector}: {reason}" if sector else reason
+
+
 def fmt_general(d: dict) -> str:
     e = html.escape
-    msg = f"• <b>[{e(d['source'])}]</b> {e(d['title'])}"
+    mark = f"<b>{IMPORTANT_MARK}</b> " if d.get("industry") else ""
+    msg = f"• {mark}<b>[{e(d['source'])}]</b> {e(d['title'])}"
     if d["source"] == "Bloomberg" and d["title"] != d["orig_title"]:
         msg += f"\n<i>{e(d['orig_title'])}</i>"
+    if why_line(d):
+        msg += f"\n→ {e(why_line(d))}"
     return msg + f"\n{e(short_url(d['url']))}"
 
 
@@ -1010,10 +1215,10 @@ def _window_start(store: "Store", meta_key: str, now: datetime) -> datetime:
     return max(start, now - timedelta(hours=24))
 
 
-def run_track(track: Track, items: list[Item], store: "Store") -> None:
-    """새 기사를 묶고 요약해서 '보낼 소식함'에 넣는다."""
+def run_track(track: Track, items: list[Item], store: "Store") -> list[tuple[str, dict]]:
+    """새 기사를 묶고 요약해서 보낼 후보로 돌려준다."""
     if not items:
-        return
+        return []
     # 새 것부터 MAX_TRACK_ITEMS 개만 이번에 처리 (나머지는 '안 본 것'으로 남겨 다음 실행 때)
     items = sorted(items, key=lambda x: x.published or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     batch = items[:MAX_TRACK_ITEMS]
@@ -1023,17 +1228,17 @@ def run_track(track: Track, items: list[Item], store: "Store") -> None:
         clusters = analyze_track(track, batch, store.recent_sent(track.key, 72))
     except Exception as e:  # noqa: BLE001
         logger.error("%s 분석 실패(다음 실행 때 재시도): %s", track.label, e)
-        return
+        return []
+    drafts = []
     for c in clusters:
         if not c.get("summary") and not c.get("points"):
             c["headline"] = c["articles"][0]["title"]  # 요약을 못 했으면 '○○ 관련 기사' 대신 기사 제목 그대로
         payload = {k: c.get(k) for k in ("summary", "points", "impact", "next")} | {"articles": [
             {"source": a["source"], "title": a["title"], "url": a["url"]} for a in c["articles"][:3]
         ]}
-        store.add_outbox(track.key, {"headline": c["headline"], **payload})
-        store.add_digest(track.key, c["headline"], payload)
-        store.add_sent(track.key, c["headline"])
+        drafts.append((track.key, {"headline": c["headline"], **payload}))
     store.mark_seen([it.key for it in batch])
+    return drafts
 
 
 def balance_sources(items: list[Item], limit: int) -> list[Item]:
@@ -1046,23 +1251,24 @@ def balance_sources(items: list[Item], limit: int) -> list[Item]:
     return [it for group in rounds for it in group if it is not None][:limit]
 
 
-def run_general(new_general: list[Item], store: "Store", now: datetime, hold_if_few: bool) -> None:
-    """일반 기사 중 중요한 것만 골라 '보낼 소식함'에 넣는다."""
+def run_general(new_general: list[Item], store: "Store", now: datetime, hold_if_few: bool) -> list[tuple[str, dict]]:
+    """일반 기사 중 중요한 것만 골라 보낼 후보로 돌려준다."""
     if not new_general:
-        return
+        return []
     waited_hours = (now.timestamp() - float(store.get_meta("last_general_ts") or 0)) / 3600
     if hold_if_few and len(new_general) < MIN_NEW_GENERAL and waited_hours < MAX_WAIT_HOURS:
         logger.info("새 일반 기사 %d건뿐이라 AI를 부르지 않고 다음 실행까지 모아 둠", len(new_general))
-        return
+        return []
     cand = balance_sources(new_general, MAX_GENERAL_CANDIDATES)
     for i, it in enumerate(cand, 1):
         it.id = i
     by_id = {it.id: it for it in cand}
     try:
-        picks = select_general(cand, store.recent_sent("general", 24))
+        picks = select_general(cand, store.recent_sent(("general", "watch"), 24))
     except Exception as e:  # noqa: BLE001
         logger.error("주요기사 선별 실패(다음 실행 때 재시도): %s", e)
-        return
+        return []
+    drafts = []
     for p in picks:
         it = by_id.get(int(p.get("id", -1)))
         if not it:
@@ -1074,47 +1280,57 @@ def run_general(new_general: list[Item], store: "Store", now: datetime, hold_if_
             logger.info("원문 주소를 찾지 못해 건너뜀: %s", it.title)
             continue
         ko_title = p.get("ko_title") or it.title
-        store.add_outbox("general", {
+        drafts.append(("general", {
             "source": it.source, "title": ko_title, "orig_title": it.title, "url": url,
             "importance": int(p.get("importance", 0)),
-        })
-        store.add_sent("general", ko_title)
+            "sector": p.get("sector") or "", "reason": p.get("reason") or "",
+            "industry": p.get("industry") is True,
+        }))
     store.mark_seen([it.key for it in cand])
     store.set_meta("last_general_ts", str(now.timestamp()))
+    return drafts
 
 
-def run_watch(items: list[Item], quotes: list[dict], store: "Store") -> None:
-    """관심종목 기사 중 중요한 것만 골라 '보낼 소식함'에 넣는다."""
+def run_watch(items: list[Item], quotes: list[dict], store: "Store") -> list[tuple[str, dict]]:
+    """관심종목 기사 중 중요한 것만 골라 보낼 후보로 돌려준다."""
     cand = [it for it in items if is_direct_url(it.link)][:80]
     if not cand:
-        return
+        return []
     for i, it in enumerate(cand, 1):
         it.id = i
     by_id = {it.id: it for it in cand}
     try:
-        picks = select_watch(cand, quotes, store.recent_sent("watch", 48))
+        picks = select_watch(cand, quotes, store.recent_sent(("watch", "general"), 48))
     except Exception as e:  # noqa: BLE001
         logger.error("관심종목 기사 선별 실패(다음 실행 때 재시도): %s", e)
-        return
+        return []
+    drafts = []
     for p in picks:
         it = by_id.get(int(p.get("id", -1)))
         if not it:
             continue
         title = p.get("title") or it.title
-        store.add_outbox("watch", {
+        drafts.append(("watch", {
             "stock": p["stock"], "source": it.source, "title": title, "url": it.link,
             "importance": int(p.get("importance", 0)),
-        })
-        store.add_sent("watch", title)
+        }))
     store.mark_seen([it.key for it in cand])
+    return drafts
 
 
 def is_breaking(d: dict) -> bool:
+    if d.get("followup"):
+        return False  # 이미 속보로 알린 사건의 후속 소식은 모음에 담는다
     if d["track"] == "general":
-        return d.get("importance", 0) >= BREAKING_GENERAL
+        return bool(d.get("industry")) or d.get("importance", 0) >= BREAKING_GENERAL
     if d["track"] == "watch":
         return d.get("importance", 0) >= BREAKING_WATCH
     return True  # 김용범호·미리캐피탈·브룩필드 새 소식은 항상 바로
+
+
+def is_industry_alert(d: dict) -> bool:
+    """바로 보내되 시장 전체 속보와는 다른 통으로 보낼 산업 뉴스."""
+    return d["track"] == "general" and bool(d.get("industry")) and d.get("importance", 0) < BREAKING_GENERAL
 
 
 def big_moves(quotes: list[dict], store: "Store", today: str) -> list[tuple[dict, str]]:
@@ -1153,7 +1369,8 @@ def flush(store: "Store", tg: "Telegram", now: datetime, quotes: list[dict]) -> 
                 good = False
         return good
 
-    breaking = [d for d in rows if is_breaking(d)]
+    industry = [d for d in rows if is_breaking(d) and is_industry_alert(d)]
+    breaking = [d for d in rows if is_breaking(d) and not is_industry_alert(d)]
     moves = big_moves(quotes, store, f"{now_kst:%Y-%m-%d}")
     if breaking or moves:
         # 시세는 속보에 나온 종목만
@@ -1165,13 +1382,18 @@ def flush(store: "Store", tg: "Telegram", now: datetime, quotes: list[dict]) -> 
         else:
             ok = False
 
+    if industry and not deliver(compose(industry, now_kst, title=f"{IMPORTANT_MARK} <b>[산업 뉴스]</b>"), "산업 뉴스"):
+        ok = False
+
     rest = [d for d in rows if not is_breaking(d)]
     due = now.timestamp() - float(store.get_meta("last_brief_ts") or 0) >= BRIEF_HOURS * 3600
     if rest and due:
         general = sorted((d for d in rest if d["track"] == "general"), key=lambda d: -d.get("importance", 0))
         picked = [d for d in rest if d["track"] != "general"] + general[:MAX_BRIEF_GENERAL]
         if deliver(compose(picked, now_kst, fmt_quotes(quotes)), "모음"):
-            store.clear_outbox([d["id"] for d in general[MAX_BRIEF_GENERAL:]])  # 덜 중요한 것은 보내지 않고 버림
+            dropped = general[MAX_BRIEF_GENERAL:]  # 덜 중요한 것은 보내지 않고 버림
+            store.clear_outbox([d["id"] for d in dropped])
+            store.forget_sent("general", [d["title"] for d in dropped])
             store.set_meta("last_brief_ts", str(now.timestamp()))
         else:
             ok = False
@@ -1273,11 +1495,13 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
         ", ".join(f"{t.label.split(' ', 1)[1]} 후보 {len(per_track[t.key])}건" for t in tracks),
     )
 
+    drafts: list[tuple[str, dict]] = []
     for t in tracks:
-        run_track(t, per_track[t.key], store)
-    run_watch(new_watch, quotes, store)
+        drafts += run_track(t, per_track[t.key], store)
+    drafts += run_watch(new_watch, quotes, store)
     store.set_meta("last_track_ts", str(now.timestamp()))
-    run_general(new_general, store, now, hold_if_few=not collect_only)
+    drafts += run_general(new_general, store, now, hold_if_few=not collect_only)
+    admit(drafts, store)
 
     if collect_only:
         logger.info("모으기만 함: 보낼 소식 %d건을 아침 브리핑에 넘김", len(store.outbox()))

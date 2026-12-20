@@ -924,6 +924,18 @@ def _collect_partial_problems(
     return problems
 
 
+def _report_partial_problems_to_github(problems: List[str]) -> None:
+    """GitHub Actions 실행 화면과 실패 알림에 빠진 이유를 넘긴다(종목 이름·코드는 들어 있지 않음)."""
+    if os.getenv("GITHUB_ACTIONS") != "true" or not problems:
+        return
+    text = ", ".join(problems)
+    print(f"::error::{text}", flush=True)
+    output_path = os.getenv("GITHUB_OUTPUT")
+    if output_path:
+        with open(output_path, "a", encoding="utf-8") as output:
+            output.write(f"partial={text}\n")
+
+
 def _fail_on_partial() -> bool:
     return os.getenv("FAIL_ON_PARTIAL", "").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -2159,6 +2171,7 @@ def main() -> int:
                         "일부가 실패해 이번 실행을 실패로 표시합니다: %s",
                         ", ".join(_LAST_ANALYSIS_PARTIAL_PROBLEMS) or _LAST_ANALYSIS_FAILURE_REASON,
                     )
+                    _report_partial_problems_to_github(_LAST_ANALYSIS_PARTIAL_PROBLEMS)
                     return 1
         else:
             logger.info("설정상 분석을 바로 실행하지 않음 (RUN_IMMEDIATELY=false)")

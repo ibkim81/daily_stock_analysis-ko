@@ -185,3 +185,52 @@ def test_bracket_title_survives_telegram_markdown():
     assert "🌅 [**아침 브리핑**]" in inspect.getsource(mb)
     sender = TelegramSender.__new__(TelegramSender)
     assert sender._convert_to_telegram_markdown("🌅 [**아침 브리핑**] 12/16(수)") == "🌅 \\[*아침 브리핑*] 12/16(수)"
+
+
+def test_brief_date_is_korean_even_on_a_utc_machine(monkeypatch):
+    from datetime import timezone
+
+    from src import morning_brief
+
+    class UtcClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            moment = datetime(2026, 12, 18, 23, 40, tzinfo=timezone.utc)  # 한국 시간 12/19(토) 08:40
+            return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+
+    monkeypatch.setattr(morning_brief, "datetime", UtcClock)
+    text = build_morning_brief([], history_fetcher=lambda s: None, news_fetcher=lambda c: [])
+    assert "12/19(토)" in text
+
+
+def _index_with_gap():
+    index = pd.DatetimeIndex(["2026-12-16", "2026-12-17", "2026-12-18"], tz="Asia/Seoul")
+    return pd.DataFrame({"Open": [1.0, 2.0, 3.0], "High": [1.0, 2.0, float("nan")], "Low": [1.0, 2.0, 3.0],
+                         "Close": [5039.69, 5153.66, float("nan")], "Volume": [1.0, 1.0, 1.0]}, index=index)
+
+
+def test_missing_kospi_close_is_filled_from_naver_for_the_same_day(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from data_provider import kr_index_fill
+    from data_provider.yfinance_fetcher import YfinanceFetcher
+
+    monkeypatch.setattr(kr_index_fill, "_naver_days", lambda name: {
+        "2026-12-18": {"Open": 9.0, "High": 5236.44, "Low": 9.0, "Close": 5150.48}})
+    last = kr_index_fill.fill_missing_kr_index_rows(_index_with_gap(), "^KS11").iloc[-1]
+    assert last["Close"] == 5150.48 and last["High"] == 5236.44 and last["Open"] == 3.0  # 있던 값은 그대로
+    yf = MagicMock()
+    yf.Ticker.return_value.history.return_value = _index_with_gap()
+    item = YfinanceFetcher()._fetch_yf_ticker_data(yf, "^KS11", "KOSPI", "KS11")
+    assert item["current"] == 5150.48 and item["prev_close"] == 5153.66
+
+
+def test_gap_is_dropped_when_naver_also_fails(monkeypatch):
+    from data_provider import kr_index_fill
+
+    def down(name):
+        raise RuntimeError("차단")
+
+    monkeypatch.setattr(kr_index_fill, "_naver_days", down)
+    assert kr_index_fill.fill_missing_kr_index_rows(_index_with_gap(), "^KS11")["Close"].tolist() == [5039.69, 5153.66]
+    assert len(kr_index_fill.fill_missing_kr_index_rows(_index_with_gap(), "^GSPC")) == 3  # 다른 지수는 건드리지 않음

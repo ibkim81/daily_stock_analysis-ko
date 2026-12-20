@@ -428,3 +428,186 @@ def test_general_candidates_are_shared_evenly_between_sources():
     out = nb.balance_sources(items, 6)
     assert {it.title for it in out} == {"한경 1", "한경 2", "한경 3", "BBG 1", "BBG 2", "BBG 3"}
     assert len(nb.balance_sources(items, 250)) == len(items)  # 자리가 남으면 모두 담음
+
+
+def _watch(title, importance=9):
+    return ("watch", {"stock": "현대차", "source": "언론", "title": title, "url": "https://example.com/w",
+                      "importance": importance})
+
+
+def _general(title, importance=9):
+    return ("general", {"source": "매경", "title": title, "orig_title": title, "url": "https://example.com/g",
+                        "importance": importance})
+
+
+def _judge(monkeypatch, new_fact="", same=True):
+    """항상 가장 비슷한 이전 소식과 같은 사건이라고(또는 아니라고) 답하는 가짜 AI."""
+    asked = []
+
+    def fake(cases):
+        asked.extend(cases)
+        return {c["ref"]: {"same": c["similar"][0]["ref"] if same else None, "new_fact": new_fact} for c in cases}
+
+    monkeypatch.setattr(nb, "judge_repeats", fake)
+    return asked
+
+
+def test_same_event_is_sent_once_even_from_another_section(monkeypatch, tmp_path):
+    store = nb.Store(tmp_path / "r.db")
+    asked = _judge(monkeypatch)
+    nb.admit([_watch("현대차 새만금 AI 데이터센터 10조 투자")], store)
+    assert asked == []  # 견줄 이전 소식이 없으면 AI를 부르지 않음
+    nb.admit([_general("새만금 AI 데이터센터 내년 3월 착공")], store)
+    assert [d["title"] for d in store.outbox()] == ["현대차 새만금 AI 데이터센터 10조 투자"]
+    nb.admit([_general("국제 유가 4% 급등")], store)
+    assert len(store.outbox()) == 2 and len(asked) == 1
+
+
+def test_two_articles_on_one_event_in_the_same_run_keep_the_more_important(monkeypatch, tmp_path):
+    store = nb.Store(tmp_path / "r.db")
+    _judge(monkeypatch)
+    nb.admit([_general("F&F 테일러메이드 인수 철회", 8), _watch("F&F 테일러메이드 인수 포기", 9)], store)
+    assert [d["track"] for d in store.outbox()] == ["watch"]
+
+
+def test_new_fact_after_breaking_goes_to_the_bundle_and_only_the_latest_is_kept(monkeypatch, tmp_path):
+    store = nb.Store(tmp_path / "r.db")
+    nb.admit([_watch("현대차 새만금 데이터센터 투자 검토")], store)
+    first = store.outbox()[0]
+    assert nb.is_breaking(first)
+    store.clear_outbox([first["id"]])  # 속보로 보냄
+    _judge(monkeypatch, new_fact="계약 체결")
+    nb.admit([_watch("현대차 새만금 데이터센터 계약 체결")], store)
+    nb.admit([_watch("현대차 새만금 데이터센터 계약 금액 확대")], store)
+    rows = store.outbox()
+    assert [d["title"] for d in rows] == ["현대차 새만금 데이터센터 계약 금액 확대"]
+    assert not nb.is_breaking(rows[0]) and rows[0]["event"] == first["event"]
+
+
+def test_first_breaking_report_of_a_known_minor_event_still_rings(monkeypatch, tmp_path):
+    store = nb.Store(tmp_path / "r.db")
+    nb.admit([_general("일본은행 금리 인상 전망", 8)], store)
+    _judge(monkeypatch, new_fact="인상 단행")
+    nb.admit([_general("일본은행 금리 인상 단행", 10)], store)
+    rows = store.outbox()
+    assert [d["title"] for d in rows] == ["일본은행 금리 인상 단행"] and nb.is_breaking(rows[0])
+
+
+def test_tracked_topics_compare_only_with_themselves_and_stay_breaking(monkeypatch, tmp_path):
+    store = nb.Store(tmp_path / "r.db")
+    asked = _judge(monkeypatch)
+    topic = lambda h: ("brookfield", {"headline": h, "summary": "요약", "articles": []})  # noqa: E731
+    nb.admit([_watch("브룩필드 네이버 AI 팩토리 투자")], store)
+    nb.admit([topic("브룩필드 네이버 AI 팩토리 투자")], store)
+    assert asked == [] and len(store.outbox("brookfield")) == 1
+    nb.admit([topic("브룩필드, 네이버 AI 팩토리 투자")], store)
+    assert len(store.outbox("brookfield")) == 1 and len(store.recent_digests("brookfield", 24)) == 1
+    _judge(monkeypatch, new_fact="계약 체결")
+    nb.admit([topic("브룩필드 네이버 AI 팩토리 계약 체결")], store)
+    assert len(store.outbox("brookfield")) == 2 and all(nb.is_breaking(d) for d in store.outbox("brookfield"))
+
+
+def test_repeat_check_failure_keeps_news_but_drops_near_identical_titles(monkeypatch, tmp_path):
+    store = nb.Store(tmp_path / "r.db")
+
+    def broken(cases):
+        raise RuntimeError("한도 초과")
+
+    monkeypatch.setattr(nb, "judge_repeats", broken)
+    nb.admit([_general("외국인 지난달 한국 주식 20조원 순매도")], store)
+    nb.admit([_general("외국인, 지난달 한국 주식 20조원 순매도"), _general("한국 조선업 수주 증가")], store)
+    assert len(store.outbox()) == 2
+
+
+def test_old_record_file_is_upgraded_and_dropped_news_is_forgotten(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE sent (id INTEGER PRIMARY KEY AUTOINCREMENT, track TEXT, title TEXT, ts REAL)")
+    db.execute("INSERT INTO sent (track, title, ts) VALUES ('watch', '예전 소식', ?)", (nb.time.time(),))
+    db.commit()
+    db.close()
+    nb.Store(path)
+    store = nb.Store(path)  # 두 번 열어도 문제없음
+    old = store.recent_events(48)[0]
+    assert old["event"] == old["id"] and old["breaking"] == 0
+    store.add_sent("general", "버린 소식")
+    store.forget_sent("general", ["버린 소식"])
+    assert store.recent_sent(("general", "watch"), 48) == ["예전 소식"]
+
+
+def test_identical_titles_are_dropped_without_ai(monkeypatch, tmp_path):
+    store = nb.Store(tmp_path / "r.db")
+    asked = _judge(monkeypatch, same=False)
+    nb.admit([_watch("삼성전자 D램 1위 탈환"), _watch("삼성전자, D램 1위 탈환")], store)
+    assert asked == [] and len(store.outbox()) == 1
+
+
+def test_falling_stocks_are_marked_green():
+    quote = {"name": "F&F", "price": 57500.0, "currency": "KRW", "when": "12/18 종가"}
+    marks = [nb.fmt_quotes([{**quote, "pct": pct}]).split()[0] for pct in (1.0, -0.52, 0.0)]
+    assert marks == ["🔺", "🟢▼", "▫️"]
+
+
+def test_palliser_is_tracked_under_both_spellings(monkeypatch):
+    for name in ("팰리서캐피탈", "팰리서캐피털", "Palliser Capital"):
+        monkeypatch.setenv("NEWS_INTERESTS", name)
+        assert nb.active_tracks() == (nb.PALLISER_TRACK,)
+    monkeypatch.delenv("NEWS_INTERESTS")
+    assert nb.PALLISER_TRACK in nb.active_tracks()
+    assert not nb.PALLISER_TRACK.keywords.search("현대차 팰리세이드 판매 1위")
+
+
+def test_partial_problems_reach_the_failure_notice(monkeypatch, tmp_path, capsys):
+    import main
+    import yaml
+
+    out = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    main._report_partial_problems_to_github(["종목 2개 분석 실패"])
+    assert not out.exists()  # PC 에서는 아무것도 안 함
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    main._report_partial_problems_to_github(["종목 2개 분석 실패", "텔레그램 발송 실패"])
+    assert out.read_text(encoding="utf-8") == "partial=종목 2개 분석 실패, 텔레그램 발송 실패\n"
+    assert "::error::종목 2개 분석 실패" in capsys.readouterr().out
+
+    jobs = yaml.safe_load((nb.ROOT / ".github/workflows/00-daily-analysis.yml").read_text(encoding="utf-8"))["jobs"]
+    assert any(s.get("id") == "analysis" for s in jobs["analyze"]["steps"])
+    assert "steps.analysis.outputs.partial" in jobs["analyze"]["outputs"]["partial"]
+    assert "needs.analyze.outputs.partial" in jobs["notify-failure"]["steps"][0]["env"]["PARTIAL"]
+
+
+def test_general_pick_shows_sector_and_reason(offline, monkeypatch):
+    from src import morning_brief
+
+    feeds, calls, sent = offline
+    nb.run_once(dry_run=False)  # 초기화
+    monkeypatch.setattr(nb, "select_general", lambda items, already: [{
+        "id": items[0].id, "importance": 8, "ko_title": items[0].title,
+        "sector": "손해보험", "industry": True, "reason": "손해율 개선 기대, 인상률 미확정",
+    }])
+    feeds["general"] = [_item("내년 실손보험료 8~9% 인상 전망")]
+    nb.run_once(dry_run=False, collect_only=True)
+    line = "→ 손해보험: 손해율 개선 기대, 인상률 미확정"
+    brief = morning_brief.to_telegram_text("\n".join(morning_brief.build_news_section()))
+    assert line in brief and "❗중요" in brief
+    monkeypatch.setattr(nb, "BRIEF_HOURS", 3)  # 모음 시각이 아니어도 바로 간다
+    nb.Store(nb.DB_PATH).set_meta("last_brief_ts", str(datetime.now(timezone.utc).timestamp()))
+    sent.clear()
+    nb.run_once(dry_run=False)
+    assert len(sent) == 1 and line in sent[0] and "[산업 뉴스]" in sent[0] and "[속보]" not in sent[0]
+    nb.run_once(dry_run=False)
+    assert len(sent) == 1  # 한 번만
+
+
+def test_industry_followup_waits_for_the_bundle():
+    row = {"track": "general", "importance": 8, "industry": True}
+    assert nb.is_breaking(row) and not nb.is_breaking({**row, "followup": True})
+    assert not nb.is_breaking({**row, "industry": False})
+
+
+def test_why_line_is_empty_without_reason():
+    assert nb.why_line({"sector": "태양광"}) == "" and nb.why_line({}) == ""
+    assert nb.why_line({"reason": "수요 증가"}) == "수요 증가"

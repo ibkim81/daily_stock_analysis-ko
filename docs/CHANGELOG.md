@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [改进] 新闻提醒将对特定行业有明显影响的产业新闻（含有具体数值或时间的费率、价格展望）纳入一般要闻，标注“❗중요”并即时发送，同时显示相关行业与理由；晨间简报同步显示。
+- [修复] 每日分析按韩国时间标注日期；Yahoo 缺失 KOSPI/KOSDAQ 最新收盘价时改用 Naver 数据补齐；部分失败原因显示在 Actions 运行页面。
+- [新功能] 新闻提醒新增重点关注主题“Palliser Capital”（팰리서캐피탈）。
+- [改进] 新闻提醒的自选股行情中，下跌股票改用绿色标记（🟢▼）。
+- [改进] 新闻提醒新增同一事件去重：跨栏目比对最近 48 小时（`NEWS_ALERT_REPEAT_HOURS`）已选新闻，无新事实则不再发送，已发快讯的后续进展改入新闻汇总；一般要闻入选门槛提高为 8 分（`NEWS_ALERT_GENERAL_MIN_SCORE`）。
 - [改进] 每日分析工作流移除 `schedule`，仅保留 `workflow_dispatch`（由外部定时服务触发）；自选股与重点关注主题改为只从 Secrets `STOCK_LIST`、`NEWS_INTERESTS` 读取，公开仓库不再上传报告 artifact。
 - [新功能] 每日分析任一环节失败时向 Telegram 发送失败提示及运行链接；新增 `FAIL_ON_PARTIAL`（默认关闭），部分股票、大盘复盘或 Telegram 推送失败时以退出码 1 结束。
 - [修复] 新闻提醒与晨间简报缩短过长的 MSN 链接。
