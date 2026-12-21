@@ -228,7 +228,7 @@ class TelegramSender:
         logger.info("Telegram Markdown 해석 실패, 일반 텍스트로 다시 발송 시도...")
         plain_payload = dict(payload)
         plain_payload.pop('parse_mode', None)
-        plain_payload['text'] = text
+        plain_payload['text'] = self._to_plain_text(text)
 
         try:
             response = requests.post(api_url, json=plain_payload, timeout=timeout_seconds or 10)
@@ -371,6 +371,48 @@ class TelegramSender:
             logger.error("Telegram 이미지 발송 중 예외: %s", e)
             return False
 
+    @staticmethod
+    def _tables_to_lines(text: str) -> str:
+        """Markdown 표를 한 줄씩 읽히는 목록으로 바꿈 (Telegram 은 표를 그리지 못해 | 가 그대로 보임).
+
+        | 지수 | 현재 | 등락률 |        • KOSPI: 현재 5290.34 · 등락률 +2.72%
+        |------|------|--------|   ->
+        | KOSPI | 5290.34 | +2.72% |
+        """
+        def cells(line: str) -> list:
+            return [c.strip() for c in line.strip().strip('|').split('|')]
+
+        lines = text.split('\n')
+        out = []
+        i = 0
+        while i < len(lines):
+            is_table = (
+                lines[i].lstrip().startswith('|')
+                and i + 1 < len(lines)
+                and re.match(r'^\s*\|?[\s:|-]*-[\s:|-]*$', lines[i + 1])
+            )
+            if not is_table:
+                out.append(lines[i])
+                i += 1
+                continue
+            headers = cells(lines[i])
+            i += 2
+            while i < len(lines) and lines[i].lstrip().startswith('|'):
+                row = cells(lines[i])
+                parts = [
+                    f"{head} {value}" if head else value
+                    for head, value in zip(headers[1:], row[1:])
+                    if value and value not in {'-', 'N/A'}
+                ]
+                out.append(f"• {row[0]}: " + ' · '.join(parts) if parts else f"• {row[0]}")
+                i += 1
+        return '\n'.join(out)
+
+    def _to_plain_text(self, text: str) -> str:
+        """Markdown 해석이 실패했을 때 보낼 글. 표와 제목 기호(#)가 그대로 보이지 않게 풀어 씀."""
+        result = self._tables_to_lines(strip_hidden_markdown_metadata(text))
+        return re.sub(r'^#{1,6}\s+', '', result, flags=re.MULTILINE)
+
     def _convert_to_telegram_markdown(self, text: str) -> str:
         """
         표준 Markdown을 Telegram이 지원하는 형식으로 변환
@@ -380,7 +422,7 @@ class TelegramSender:
         - **bold** 대신 *bold* 사용
         - _italic_ 사용
         """
-        result = strip_hidden_markdown_metadata(text)
+        result = self._tables_to_lines(strip_hidden_markdown_metadata(text))
 
         # # 제목 표시 제거 (Telegram 미지원)
         result = re.sub(r'^#{1,6}\s+', '', result, flags=re.MULTILINE)

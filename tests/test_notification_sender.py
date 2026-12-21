@@ -1930,7 +1930,8 @@ class TestTelegramSender(unittest.TestCase):
         rendered = payload["text"]
         self.assertIn("日报", rendered)
         self.assertIn("📊 分析结果摘要", rendered)
-        self.assertIn("| 股票 | 信号 |", rendered)
+        self.assertIn("• 600519: 信号 强势", rendered)  # 표는 Telegram 이 못 그려 목록으로 풀어 보냄
+        self.assertNotIn("| 股票 | 信号 |", rendered)
         self.assertIn("[详情](https://example.com/report)", rendered)
         self.assertNotIn("# 日报", rendered)
 
@@ -2036,3 +2037,20 @@ class TestTelegramSender(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_telegram_turns_markdown_tables_into_readable_lines():
+    """Telegram 은 표를 못 그려 | 가 그대로 보이므로, 한 줄씩 읽히는 목록으로 바꿔 보낸다."""
+    from src.notification_sender.telegram_sender import TelegramSender
+
+    sender = TelegramSender.__new__(TelegramSender)
+    text = (
+        "### 2. 지수\n\n"
+        "| 지수 | 현재 | 등락률 | 거래대금 |\n"
+        "|------|------|--------|----------|\n"
+        "| KOSPI | 5290.34 | +2.72% | N/A |\n\n"
+        "**끝** a | b"
+    )
+    line = "• KOSPI: 현재 5290.34 · 등락률 +2.72%"
+    assert sender._convert_to_telegram_markdown(text) == f"2. 지수\n\n{line}\n\n*끝* a | b"
+    assert sender._to_plain_text(text) == f"2. 지수\n\n{line}\n\n**끝** a | b"

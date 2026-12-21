@@ -1350,7 +1350,12 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
         """지수 시세 표 구성"""
         if not overview.indices:
             return ""
-        if self._get_review_language() == "en":
+        if self._get_output_language() == "ko":
+            lines = [
+                "| 지수 | 현재 | 등락률 | 시가 | 고가 | 저가 | 진폭 | 거래대금 |",
+                "|------|------|--------|------|------|------|------|----------|",
+            ]
+        elif self._get_review_language() == "en":
             lines = [
                 f"| Index | Last | Change % | Open | High | Low | Amplitude | Turnover ({self._get_turnover_unit_label()}) |",
                 "|-------|------|----------|------|------|-----|-----------|-----------------|",
