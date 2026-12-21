@@ -234,3 +234,19 @@ def test_gap_is_dropped_when_naver_also_fails(monkeypatch):
     monkeypatch.setattr(kr_index_fill, "_naver_days", down)
     assert kr_index_fill.fill_missing_kr_index_rows(_index_with_gap(), "^KS11")["Close"].tolist() == [5039.69, 5153.66]
     assert len(kr_index_fill.fill_missing_kr_index_rows(_index_with_gap(), "^GSPC")) == 3  # 다른 지수는 건드리지 않음
+
+
+def test_day_yahoo_has_not_posted_yet_is_added_from_naver(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from data_provider import kr_index_fill
+    from data_provider.yfinance_fetcher import YfinanceFetcher
+
+    monkeypatch.setattr(kr_index_fill, "_naver_days", lambda name: {
+        "2026-12-21": {"Open": 5160.0, "High": 5304.89, "Low": 5150.48, "Close": 5290.34},
+        "2026-12-18": {"Open": 9.0, "High": 5236.44, "Low": 9.0, "Close": 5150.48}})
+    yf = MagicMock()
+    yf.Ticker.return_value.history.return_value = _index_with_gap()  # Yahoo 는 12/18 까지만 있음
+    item = YfinanceFetcher()._fetch_yf_ticker_data(yf, "^KS11", "KOSPI", "KS11")
+    assert item["current"] == 5290.34 and item["prev_close"] == 5150.48
+    assert round(item["change_pct"], 2) == 2.72

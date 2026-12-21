@@ -4,6 +4,7 @@
 import logging
 from typing import Any, Dict, Optional
 
+import pandas as pd
 import requests
 
 logger = logging.getLogger(__name__)
@@ -26,8 +27,11 @@ def _naver_days(name: str) -> Dict[str, Dict[str, float]]:
 
 
 def fill_missing_kr_index_rows(hist: Optional[Any], symbol: str) -> Optional[Any]:
-    """종가가 빈 날만 같은 날짜의 네이버 값으로 채운다. 네이버도 안 되면 빈 날을 빼서 NaN 이 새 나가지 않게 한다."""
-    if hist is None or symbol not in NAVER_INDEX or hist.empty or not hist["Close"].isna().any():
+    """종가가 빈 날은 같은 날짜의 네이버 값으로 채우고, Yahoo 에 아직 없는 최근 거래일은 네이버 값으로 덧붙인다.
+
+    네이버도 안 되면 빈 날을 빼서 NaN 이 새 나가지 않게 한다.
+    """
+    if hist is None or symbol not in NAVER_INDEX or hist.empty:
         return hist
     hist = hist.copy()
     try:
@@ -39,4 +43,13 @@ def fill_missing_kr_index_rows(hist: Optional[Any], symbol: str) -> Optional[Any
         for col, value in days.get(ts.strftime("%Y-%m-%d"), {}).items():
             if col in hist.columns and hist[col].isna()[ts]:
                 hist.loc[ts, col] = value
+    # Yahoo 는 한국 지수의 하루 치를 통째로 늦게 올리는 날이 있음(줄 자체가 없음)
+    last_day = hist.index[-1].strftime("%Y-%m-%d")
+    for day in sorted(d for d in days if d > last_day):
+        ts = pd.Timestamp(day, tz=hist.index.tz)
+        for col, value in days[day].items():
+            if col in hist.columns:
+                hist.loc[ts, col] = value
+        if "Volume" in hist.columns:
+            hist.loc[ts, "Volume"] = 0  # 네이버 이 화면은 거래량을 주지 않음
     return hist.dropna(subset=["Close"])
