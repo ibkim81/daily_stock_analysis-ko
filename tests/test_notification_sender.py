@@ -2001,6 +2001,18 @@ class TestTelegramSender(unittest.TestCase):
         self.assertEqual("".join(payload_texts), sender._convert_to_telegram_markdown(content))
 
     @mock.patch("src.notification_sender.telegram_sender.requests.post")
+    def test_long_message_is_cut_at_line_ends(self, mock_post):
+        mock_post.return_value = _response(200, {"ok": True})
+        sender = TelegramSender(_config(telegram_bot_token="BOT", telegram_chat_id="CHAT"))
+        lines = [f"https://example.com/news/{i:04d}" for i in range(200)]
+
+        self.assertTrue(sender.send_to_telegram("\n".join(lines)))
+
+        payload_texts = [call.kwargs["json"]["text"] for call in mock_post.call_args_list]
+        self.assertEqual(len(payload_texts), 2)
+        self.assertEqual([line for text in payload_texts for line in text.splitlines()], lines)
+
+    @mock.patch("src.notification_sender.telegram_sender.requests.post")
     def test_send_chunks_by_utf16_length_for_emoji_content(self, mock_post):
         mock_post.return_value = _response(200, {"ok": True})
         cfg = _config(telegram_bot_token="BOT", telegram_chat_id="CHAT")

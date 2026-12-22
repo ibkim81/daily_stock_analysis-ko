@@ -1,0 +1,44 @@
+name: 아이디어 주간 점검
+
+on:
+  # Run workflow 버튼으로만 실행. 토요일 07:00(한국 시간)에 cron-job.org가 이 버튼을 대신 누름.
+  # GitHub 자체 예약(schedule)은 몇 시간씩 늦을 때가 많아 쓰지 않음. 여기에 schedule을 넣으면 두 번 올 수 있음.
+  # 알람 설정은 ACTIONS_SETUP.md 4번, 보내는 내용과 판정 기준은 src/idea_tracker.py
+  workflow_dispatch:
+
+concurrency:
+  group: idea-weekly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    # 아침 분석과 같은 곳의 Secrets(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)를 읽게 같은 Environment를 씀
+    environment: STOCK_LIST
+    timeout-minutes: 20
+
+    steps:
+      - name: 코드 내려받기
+        uses: actions/checkout@v5
+
+      - name: Python 환경 준비
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 필요한 패키지 설치
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # 받지 못한 값은 "확인 못 함"으로 적어 보냄. 텔레그램 발송이 실패하면 이 작업이 실패로 끝남
+      - name: 아이디어 주간 점검 보내기
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_MESSAGE_THREAD_ID: ${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}
+        run: python -m src.idea_tracker

@@ -7,7 +7,8 @@
 
 1. 오늘 자세: 코스피·코스닥·나스닥이 35일 평균 위면 단기 ✓, 120일 평균 위면 스윙 ✓
 2. 지난밤 미국: S&P500·나스닥·필라델피아 반도체 지수의 마지막 거래일 등락률
-3. 종목마다 세 줄: 결론 / 오늘 볼 가격(20일 평균, 최근 20일 최고가) / 미국 짝꿍들 등락률과 평균
+3. 아이디어 판정: 등록해 둔 아이디어의 맞음·틀림이 정해진 날에만 (전체는 토요일 주간 점검, src/idea_tracker.py)
+4. 종목마다 세 줄: 결론 / 오늘 볼 가격(20일 평균, 최근 20일 최고가) / 미국 짝꿍들 등락률과 평균
    + 근거 뉴스 한 건(제목과 링크)
 
 숫자는 모두 Yahoo Finance에서 실제로 받아 온 값만 쓴다. 받지 못한 값은
@@ -299,11 +300,18 @@ def build_morning_brief(
     include_kim: Optional[bool] = None,
     kim_section_builder: Optional[Callable[[], List[str]]] = None,
     market_report: Optional[str] = None,
+    include_ideas: Optional[bool] = None,
+    idea_section_builder: Optional[Callable[[], List[str]]] = None,
 ) -> str:
     if include_kim is None:
         # 테스트처럼 데이터 함수를 바꿔 끼운 경우에는 인터넷이 필요한 김용범호 섹션을 끔
         include_kim = kim_section_enabled() and history_fetcher is _yf_history
     kim_section_builder = kim_section_builder or build_kim_section
+    from src import idea_tracker
+
+    if include_ideas is None:
+        include_ideas = idea_tracker.ideas_enabled() and history_fetcher is _yf_history
+    idea_section_builder = idea_section_builder or idea_tracker.build_brief_lines
     now = now or datetime.now(KST)
     cache: Dict[str, Any] = {}
 
@@ -341,6 +349,7 @@ def build_morning_brief(
 
     # 시장 전체 리뷰를 켠 경우에만 (MARKET_REVIEW_ENABLED)
     lines.extend(build_market_section(market_report))
+    ideas_at = len(lines)  # 아이디어 판정이 들어갈 자리
 
     # 3) 내 종목
     peers = _load_peers()
@@ -372,6 +381,10 @@ def build_morning_brief(
             lines.append(f"　📰 [{title}](<{url}>)")
         else:
             lines.append(f"　📰 근거 뉴스 {NA}")
+
+    # 아이디어 판정은 정해진 날에만 나온다. 막히더라도 종목 칸에 영향이 없게 맨 나중에 만들어 끼운다
+    if include_ideas:
+        lines[ideas_at:ideas_at] = _safe(idea_section_builder, "아이디어 판정") or []
 
     if include_kim:
         lines.extend(kim_section_builder())

@@ -493,6 +493,8 @@ jobs:
           # 김용범호·미리캐피탈 요약은 분석 모델과 다른 모델로 (무료 한도를 나눠 씀)
           MORNING_BRIEF_KIM_MODEL: ${{ vars.MORNING_BRIEF_KIM_MODEL || 'gemini/gemini-3.6-flash' }}
           MORNING_BRIEF_MIRI: ${{ vars.MORNING_BRIEF_MIRI || 'true' }}
+          # 아이디어 판정 줄 (맞음·틀림이 정해진 날에만 나옴, false 면 끔)
+          MORNING_BRIEF_IDEAS: ${{ vars.MORNING_BRIEF_IDEAS || 'true' }}
           # 텔레그램·디스코드에 짧은 브리핑 대신 전체 보고서를 받으려면 false
           TELEGRAM_MORNING_BRIEF: ${{ vars.TELEGRAM_MORNING_BRIEF || 'true' }}
           DISCORD_MORNING_BRIEF: ${{ vars.DISCORD_MORNING_BRIEF || 'true' }}

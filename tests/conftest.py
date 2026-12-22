@@ -28,6 +28,7 @@ import os as _os
 
 _os.environ.setdefault("TELEGRAM_MORNING_BRIEF", "false")
 _os.environ.setdefault("MORNING_BRIEF_KIM", "false")
+_os.environ.setdefault("MORNING_BRIEF_IDEAS", "false")  # 아이디어 판정 줄도 인터넷을 부름
 
 _original_call_soon_threadsafe = asyncio.BaseEventLoop.call_soon_threadsafe
 

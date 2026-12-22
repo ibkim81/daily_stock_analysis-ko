@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [新功能] 新增“아이디어 주간 점검”（市场观点每周跟踪，`.github/workflows/idea-weekly.yml`）：每周六早上按登记时定好的规则检查市场观点（信用市场、S&P 500 成长/价值预期市盈率、CTA 仓位估算）并单独推送 Telegram；晨间简报只在观点判定成立或失败当天加一行，可用 `MORNING_BRIEF_IDEAS=false` 关闭。
+- [修复] Telegram 长消息分段时在行尾切分，避免把链接从中间截断。
 - [改进] 新闻提醒将对特定行业有明显影响的产业新闻（含有具体数值或时间的费率、价格展望）纳入一般要闻，标注“❗중요”并即时发送，同时显示相关行业与理由；晨间简报同步显示。
 - [修复] 每日分析按韩国时间标注日期；Yahoo 缺失 KOSPI/KOSDAQ 最新收盘价时改用 Naver 数据补齐；部分失败原因显示在 Actions 运行页面。
 - [新功能] 新闻提醒新增重点关注主题“Palliser Capital”（팰리서캐피탈）。

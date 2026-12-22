@@ -305,6 +305,9 @@ class TelegramSender:
             chunks: list[str] = []
             while utf16_len(section) > limit:
                 cut = max(1, _custom_unit_to_index(section, limit, utf16_len))
+                line_end = section.rfind("\n", 0, cut) + 1
+                if section[:line_end].strip():
+                    cut = line_end  # 줄 가운데(특히 링크)가 끊기지 않게 줄 끝에서 나눔
                 chunks.append(section[:cut])
                 section = section[cut:]
             chunks.append(section)
