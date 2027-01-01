@@ -234,6 +234,8 @@ def test_custom_interest_reaches_the_morning_brief_and_others_are_dropped(offlin
     from src import morning_brief
 
     feeds, calls, sent = offline
+    monkeypatch.setenv("NEWS_INTERESTS", "자대위")  # 약자로 적어도 같은 주제
+    assert nb.active_tracks() == (nb.KIM_TRACK,)
     monkeypatch.setenv("NEWS_INTERESTS", "원전 수출")
     feeds["watch"] = [_item("체코 원전 수출 계약")]  # 시험용 collect 는 모르는 피드를 watch 로 돌려준다
     feeds["miri"] = [_item("미리캐피탈, 지분 5% 신고")]
@@ -611,3 +613,25 @@ def test_industry_followup_waits_for_the_bundle():
 def test_why_line_is_empty_without_reason():
     assert nb.why_line({"sector": "태양광"}) == "" and nb.why_line({}) == ""
     assert nb.why_line({"reason": "수요 증가"}) == "수요 증가"
+
+
+def test_hbm_tag_is_shown_but_name_stays_plain_for_search():
+    quote = {"code": "042700.KS", "name": "한미반도체", "price": 1000.0, "pct": 1.0, "currency": "KRW", "when": "12/18 종가"}
+    assert "[HBM직접] 한미반도체" in nb.fmt_quotes([quote])
+    assert "[HBM" not in nb.fmt_quotes([{**quote, "name": "삼성전자"}])
+    article = {"stock": "케이씨텍", "source": "한국경제", "title": "제목", "url": "https://example.com/1"}
+    assert "<b>[HBM간접] 케이씨텍</b>" in nb.fmt_watch(article)
+    assert nb.title_names("한미반도체") == ("한미반도체",)
+
+
+def test_psk_holdings_is_not_searched_as_psk():
+    assert nb.title_names("피에스케이홀딩스") == ("피에스케이홀딩스",)
+    assert nb.title_names("메리츠금융지주") == ("메리츠금융지주", "메리츠금융")
+
+
+def test_hanwha_semitech_counts_as_hanwha_vision():
+    queries, words = nb.STOCK_TOPICS["489790.KS"]
+    assert queries == ("한화세미텍",)
+    for title in ("한화세미텍, TC본더 수주", "한화 세미텍 신규 장비 공개"):
+        assert words.search(title) and nb.STOCK_ALIASES["489790.KS"].search(title)
+    assert not nb.STOCK_ALIASES["489790.KS"].search("한화시스템 실적 발표")

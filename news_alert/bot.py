@@ -99,8 +99,10 @@ KIM_TRACK = Track(
     label="🏛 김용범호 · 자본시장 대전환",
     feeds=(
         ("", _bing("자본시장대전환위", last_24h=True)),
+        ("", _bing("자대위", last_24h=True)),  # 제목에 약자만 쓰는 기사
         ("", _bing("김용범", last_24h=True)),
         ("", _bing("자본시장대전환위")),
+        ("", _bing("자대위")),
         ("", _bing("자본시장 대전환위원회")),
         ("", _bing("주식시장 대전환")),
         ("", _bing("김용범 자본시장")),
@@ -706,7 +708,23 @@ STOCK_TOPICS: dict[str, tuple[tuple[str, ...], re.Pattern]] = {
     "066570.KS": (("LG전자 데이터센터 냉각", "LG전자 액침냉각"), re.compile(r"냉각|액침|공조|HVAC", re.I)),
     "383220.KS": (("F&F 테일러메이드",), re.compile(r"테일러메이드")),
     "007700.KS": (("F&F홀딩스 저PBR",), re.compile(r"PBR", re.I)),
+    "489790.KS": (("한화세미텍",), re.compile(r"한화\s*세미텍")),  # HBM용 TC본더를 만드는 비상장 자회사
 }
+
+
+# 텔레그램에서 종목 이름 앞에 붙일 꼬리표(사용자 요청 2026-12-20). 검색과 AI 에는 원래 이름을 그대로 쓴다.
+# 직접 = HBM 장비·부품의 수주·고객·공급이 확인된 곳, 간접 = 간접 수혜이거나 HBM 비중이 아직 불분명한 곳.
+STOCK_TAGS: dict[str, str] = {
+    **dict.fromkeys(("한미반도체", "테크윙", "디아이", "유니테스트", "ISC", "한화비전"), "HBM직접"),
+    **dict.fromkeys(
+        ("와이씨", "솔브레인", "케이씨텍", "피에스케이홀딩스", "리노공업", "엑시콘", "인텍플러스"), "HBM간접"
+    ),
+}
+
+
+def tagged(name: str) -> str:
+    """보여 줄 종목 이름. 예: '[HBM직접] 한미반도체'"""
+    return f"[{STOCK_TAGS[name]}] {name}" if name in STOCK_TAGS else name
 
 
 # 제목에 종목 이름이 그대로 없어도 그 종목 이야기로 볼 표현. {종목코드: 정규식}
@@ -718,6 +736,7 @@ _SAMSUNG = (
 )
 _SAMSUNG_WORDS = r"(?:반도체|파운드리|HBM|D램|낸드|메모리|나노|칩|공장|팹|스마트폰|갤럭시|실적|영업이익)"
 STOCK_ALIASES: dict[str, re.Pattern] = {
+    "489790.KS": re.compile(r"한화\s*세미텍"),
     "005930.KS": re.compile(
         rf"{_SAMSUNG}.*{_SAMSUNG_WORDS}|{_SAMSUNG_WORDS}.*{_SAMSUNG}"
         r"|\bSamsung\b(?!\s+(?:Life|Fire|Securities|Card|C&T|SDI|SDS|Electro-|Heavy|Bio|Epis|E&A|Engineering|Asset|Lions))",
@@ -726,8 +745,14 @@ STOCK_ALIASES: dict[str, re.Pattern] = {
 }
 
 
+# '홀딩스'를 떼면 따로 상장된 다른 회사 이름이 되는 종목: 줄인 이름으로 찾지 않는다
+FULL_NAME_ONLY = {"피에스케이홀딩스"}
+
+
 def title_names(name: str) -> tuple[str, ...]:
     """기사 제목에서 찾을 이름. 제목에는 '메리츠금융지주'를 '메리츠금융'처럼 줄여 쓰는 일이 많다."""
+    if name in FULL_NAME_ONLY:
+        return (name,)
     short = re.sub(r"(지주|홀딩스)$", "", name).strip()
     return (name, short) if len(short) >= 3 and short != name else (name,)
 
@@ -806,7 +831,7 @@ def fetch_quotes(store: "Store") -> list[dict]:
 def fmt_quotes(quotes: list[dict]) -> str:
     lines = []
     for q in quotes:
-        name = html.escape(q["name"])
+        name = html.escape(tagged(q["name"]))
         if q["price"] is None:
             lines.append(f"⚪ {name}  시세 확인 못 함")
             continue
@@ -1115,7 +1140,7 @@ def fmt_general(d: dict) -> str:
 
 def fmt_watch(d: dict) -> str:
     e = html.escape
-    return f"• <b>{e(d['stock'])}</b> [{e(d['source'])}] {e(d['title'])}\n{e(short_url(d['url']))}"
+    return f"• <b>{e(tagged(d['stock']))}</b> [{e(d['source'])}] {e(d['title'])}\n{e(short_url(d['url']))}"
 
 
 def fmt_topic(d: dict) -> str:
