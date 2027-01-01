@@ -76,6 +76,8 @@ GENERAL_FEEDS: list[tuple[str, str]] = [
     ("조선일보", "https://www.chosun.com/arc/outboundfeeds/rss/category/economy/?outputType=xml"),
     ("중앙일보", _bing("site:joongang.co.kr 경제")),
     ("동아일보", "https://rss.donga.com/economy.xml"),
+    # 미국 의회·정부의 정책 방향 같은 국제 정치 기사는 경제면에 잘 안 실린다 (사용자 요청 2027-01-01)
+    ("연합뉴스", "https://www.yna.co.kr/rss/international.xml"),
     ("Bloomberg", "https://feeds.bloomberg.com/markets/news.rss"),
     ("Bloomberg", "https://feeds.bloomberg.com/economics/news.rss"),
     ("Bloomberg", "https://feeds.bloomberg.com/technology/news.rss"),
@@ -451,10 +453,14 @@ def fetch_feed(source: str, url: str) -> list[Item]:
     return items
 
 
+# 영상·사진 묶음과 날씨 표처럼 읽을 기사가 아닌 것 (연합뉴스 국제면에 많다)
+NOISE_TITLE = re.compile(r"^\s*\[(?:쇼츠|영상|포토|그래픽)\]|세계의 날씨")
+
+
 def collect(feeds: list[tuple[str, str]]) -> list[Item]:
     out: list[Item] = []
     for src, url in feeds:
-        out.extend(fetch_feed(src, url))
+        out.extend(it for it in fetch_feed(src, url) if not NOISE_TITLE.search(it.title))
     return out
 
 
@@ -537,6 +543,7 @@ def select_general(items: list[Item], already_sent: list[str]) -> list[dict]:
 중요 기준(높은 점수): 코스피/코스닥·미국 증시 큰 움직임, 금리·환율·유가, 통화/재정 정책,
 정부 증시·세제 정책, 대형 기업(반도체·2차전지·자동차 등) 실적/대형 투자/M&A,
 수출입 통계, 글로벌 거시 이벤트(연준·중국·관세), 시장 구조 변화.
+미국 의회·행정부의 정책 방향도 높은 점수: 관세·의료비·최저임금·에너지와 유가·전쟁 종식·규제처럼 물가나 업종을 바꿀 입법 계획과 발표.
 산업 뉴스도 똑같이 중요하다: 시장 전체를 움직이지 않아도 특정 상장 업종의 실적·투자·수요·규제에 뚜렷한 영향을 주면 높은 점수.
   (예: 대형 발전·인프라 사업의 금융 주선·착공·수주, 보험료·전기요금·운임·원자재·제품 가격의 인상·인하,
   업황을 바꾸는 규제·보조금·증설·감산. 호재와 악재 모두)

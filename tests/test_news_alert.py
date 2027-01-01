@@ -635,3 +635,21 @@ def test_hanwha_semitech_counts_as_hanwha_vision():
     for title in ("한화세미텍, TC본더 수주", "한화 세미텍 신규 장비 공개"):
         assert words.search(title) and nb.STOCK_ALIASES["489790.KS"].search(title)
     assert not nb.STOCK_ALIASES["489790.KS"].search("한화시스템 실적 발표")
+
+
+def test_us_policy_news_is_collected_and_scored_high(monkeypatch):
+    """미국 의회의 입법 계획(예: 슈머의 '첫 100일' 연설)은 국제면에 실려 경제면만 봐서는 못 잡았다."""
+    assert ("연합뉴스", "https://www.yna.co.kr/rss/international.xml") in nb.GENERAL_FEEDS
+    prompts = []
+    monkeypatch.setattr(nb, "llm_json", lambda prompt: prompts.append(prompt) or {"picks": []})
+    item = nb.Item(source="연합뉴스", title="슈머 \"새 의회 첫 100일, 최저임금 인상·관세 인하 추진\"", link="https://www.yna.co.kr/a", published=None)
+    item.id = 1
+    nb.select_general([item], [])
+    assert "미국 의회·행정부의 정책 방향도 높은 점수" in prompts[0] and "최저임금" in prompts[0]
+
+
+def test_video_and_weather_items_are_dropped(monkeypatch):
+    titles = ["[쇼츠] 공포의 관람차", "[영상] 통제 불능 관람차", "세계의 날씨(1월 1일)", "中, 중국차 美판매 금지법에 보복 예고"]
+    monkeypatch.setattr(nb, "fetch_feed", lambda src, url: [
+        nb.Item(source=src, title=t, link="https://www.yna.co.kr/a", published=None) for t in titles])
+    assert [it.title for it in nb.collect([("연합뉴스", "x")])] == ["中, 중국차 美판매 금지법에 보복 예고"]
