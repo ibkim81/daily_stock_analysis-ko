@@ -648,6 +648,19 @@ def test_us_policy_news_is_collected_and_scored_high(monkeypatch):
     assert "미국 의회·행정부의 정책 방향도 높은 점수" in prompts[0] and "최저임금" in prompts[0]
 
 
+def test_us_policies_are_linked_to_sectors(monkeypatch):
+    """미국 정책은 회사 이름 없이 업종으로만 연결하고, 말만 나온 단계에서는 휴대폰을 바로 울리지 않게 한다."""
+    prompts = []
+    monkeypatch.setattr(nb, "llm_json", lambda prompt: prompts.append(prompt) or {"picks": []})
+    item = _item("美 상원, 메디케이드 삭감 연기안 표결")
+    item.id = 1
+    nb.select_general([item], [])
+    for line in ("수혜 병원·건강보험", "수혜 식료품 유통·할인점", "피해 미국 철강", "수혜 항공·크루즈·물류·전력", "수혜로 단정하지 않는다"):
+        assert line in prompts[0]
+    assert "발언·공약·법안 발의만으로는 industry를 true로 하지 않는다" in prompts[0]
+    assert not any(name in prompts[0] for name in ("HCA", "센틴", "월마트", "뉴코", "델타", "엑슨모빌"))
+
+
 def test_memory_price_news_is_searched_for_general_news(offline, monkeypatch):
     """D램·낸드 가격 기사는 따로 검색해 주요기사 후보에 넣고, 검색에 딸려 온 다른 기사는 뺀다."""
     feeds, calls, sent = offline
