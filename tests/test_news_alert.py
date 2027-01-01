@@ -648,6 +648,30 @@ def test_us_policy_news_is_collected_and_scored_high(monkeypatch):
     assert "미국 의회·행정부의 정책 방향도 높은 점수" in prompts[0] and "최저임금" in prompts[0]
 
 
+def test_memory_price_news_is_searched_for_general_news(offline, monkeypatch):
+    """D램·낸드 가격 기사는 따로 검색해 주요기사 후보에 넣고, 검색에 딸려 온 다른 기사는 뺀다."""
+    feeds, calls, sent = offline
+    base = nb.collect
+    found = []
+    monkeypatch.setattr(nb, "collect", lambda fs: list(found) if fs is nb.MEMORY_PRICE_FEEDS else base(fs))
+    seen = []
+    monkeypatch.setattr(nb, "select_general", lambda items, done: seen.extend(i.title for i in items) or [])
+    nb.run_once(dry_run=False)
+    prices = ["DDR5 16Gb 가격 9.8% 하락…낸드는 두 달 새 20.8%↓", "서버 D램값 45% 빠졌는데", "PC용 D램, 8개월 오름세 멈췄다"]
+    found.extend(_item(t) for t in prices + ["작년 수출 1조 달러 돌파", "스마트폰 가격 비상"])
+    nb.run_once(dry_run=False)
+    assert sorted(seen) == sorted(prices)
+
+
+def test_memory_price_changes_are_scored_high(monkeypatch):
+    prompts = []
+    monkeypatch.setattr(nb, "llm_json", lambda prompt: prompts.append(prompt) or {"picks": []})
+    item = _item("PC용 D램 가격 9개월 만에 보합")
+    item.id = 1
+    nb.select_general([item], [])
+    assert "D램·낸드의 고정거래가격(계약가)·현물가격 변동" in prompts[0]
+
+
 def test_video_and_weather_items_are_dropped(monkeypatch):
     titles = ["[쇼츠] 공포의 관람차", "[영상] 통제 불능 관람차", "세계의 날씨(1월 1일)", "中, 중국차 美판매 금지법에 보복 예고"]
     monkeypatch.setattr(nb, "fetch_feed", lambda src, url: [

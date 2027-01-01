@@ -83,6 +83,14 @@ GENERAL_FEEDS: list[tuple[str, str]] = [
     ("Bloomberg", "https://feeds.bloomberg.com/technology/news.rss"),
 ]
 
+# D램·낸드 가격 변동은 위 피드에 안 실리는 날이 많아 따로 검색해 주요기사 후보에 넣는다 (사용자 요청 2027-01-01)
+MEMORY_PRICE_FEEDS: list[tuple[str, str]] = [
+    ("", _bing(query, last_24h=True)) for query in ("D램 가격", "D램 고정거래가격", "D램 현물가격", "낸드 가격")
+]
+_MEMORY_WORDS = r"(?:D램|디램|DRAM|DDR\d|낸드|NAND|메모리)"
+_PRICE_WORDS = r"(?:가격|값|고정가|현물가|계약가|판가|인상|인하|상승|하락|급등|급락|오름세|내림세|보합)"
+MEMORY_PRICE_TITLE = re.compile(rf"{_MEMORY_WORDS}.*{_PRICE_WORDS}|{_PRICE_WORDS}.*{_MEMORY_WORDS}", re.I)
+
 # ---------------------------------------------------------------- 특별 추적 주제(트랙)
 # 같은 중요도로 따로 추적하는 주제들. 주제마다 검색 피드·제목 키워드·AI에게 줄 설명이 다르다.
 @dataclass(frozen=True)
@@ -547,6 +555,7 @@ def select_general(items: list[Item], already_sent: list[str]) -> list[dict]:
 산업 뉴스도 똑같이 중요하다: 시장 전체를 움직이지 않아도 특정 상장 업종의 실적·투자·수요·규제에 뚜렷한 영향을 주면 높은 점수.
   (예: 대형 발전·인프라 사업의 금융 주선·착공·수주, 보험료·전기요금·운임·원자재·제품 가격의 인상·인하,
   업황을 바꾸는 규제·보조금·증설·감산. 호재와 악재 모두)
+D램·낸드의 고정거래가격(계약가)·현물가격 변동과 가격 전망치 변경도 높은 점수: 오름세가 멈추거나 내림세로 바뀐 소식을 특히 챙긴다.
 낮은 점수: 홍보성 기사, 상품 출시, 인사·행사·스폰서, 생활/부동산 팁, 칼럼성 잡담, 지엽적 지역 뉴스.
 
 규칙:
@@ -1449,7 +1458,8 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
         logger.info("쉬는 시간(%s시, 한국 시간)이라 건너뜀 — 그동안 나온 기사는 다음 실행 때 모아서 봄", QUIET_HOURS)
         return True
 
-    general = dedupe(collect(GENERAL_FEEDS))
+    memory_prices = [it for it in collect(MEMORY_PRICE_FEEDS) if MEMORY_PRICE_TITLE.search(it.title)]
+    general = dedupe(collect(GENERAL_FEEDS) + memory_prices)
     tracks = active_tracks()
     searched = {t.key: dedupe(collect(list(t.feeds))) for t in tracks}
     quotes = fetch_quotes(store)
