@@ -31,7 +31,7 @@ class FakeSources(it.Sources):
         flat = _series([100.0] * 300)
         self.values = {
             "^GSPC": _after_start([7336.5]), "BKLN": flat, "LQD": flat, "IEF": flat, "SPYG": flat, "SPYV": flat,
-            "hy": _series([2.6] * 200 + [3.0]), "kr": (0.68, 0.02), "pe": (16.0, 18.4), **changes,
+            "hy": _series([2.6] * 200 + [3.0]), "kr": (0.68, 0.02), "pe": (16.0, 18.4), **_korea([100, 101]), **changes,
         }
 
     def _get(self, key):
@@ -51,6 +51,17 @@ class FakeSources(it.Sources):
 
     def forward_pe(self):
         return self._get("pe")
+
+
+def _korea(rare, kospi=None):
+    """12/30 부터 희토류 여섯 종목이 모두 rare 를, 코스피가 kospi 를 따라가는 시세."""
+    def series(values):
+        days = pd.bdate_range("2026-12-30", periods=len(values))
+        return pd.concat([_series([100.0] * 5, end="2026-12-29"), pd.Series([float(v) for v in values], index=days)])
+
+    flat = series(kospi or [100.0] * len(rare))
+    others = {s: flat for _, symbols in it.TRADE_WAR_SECTORS for s in symbols}
+    return {**{s: series(rare) for s in it.RARE_EARTH}, **others, "^KS11": flat, "^KQ11": flat}
 
 
 def _text(**changes):
@@ -258,3 +269,33 @@ def test_weekly_workflow_runs_the_report_with_telegram_secrets():
     step = next(s for s in job["steps"] if "src.idea_tracker" in s.get("run", ""))
     assert step["run"].strip() == "python -m src.idea_tracker"
     assert {"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"} <= set(step["env"]) and job["environment"] == "STOCK_LIST"
+
+
+def test_rare_earth_is_judged_against_kospi_and_stays_decided():
+    def verdict(*args):
+        return it._rare_verdict(it._over_kospi(FakeSources(**_korea(*args)), tuple(it.RARE_EARTH)))
+
+    assert verdict([100, 114, 90]) == (it.WATCHING, "")
+    assert verdict([100, 116, 70]) == (it.RIGHT, " (12/31 코스피를 15%p 앞섬)")
+    assert verdict([100, 84, 130]) == (it.WRONG, " (12/31 코스피에 15%p 뒤짐)")
+    assert verdict([100, 120], [100, 110]) == (it.WATCHING, "")  # 코스피도 같이 오른 만큼은 뺀다
+    assert verdict([100] * 150) == (it.OVER, " (휴전 만료일까지 안 정해짐)")
+    assert verdict([100] * 149 + [130])[0] == it.OVER  # 만료일 뒤의 급등은 세지 않는다
+
+
+def test_rare_earth_lines_and_missing_values():
+    text = _text()
+    assert "🟡 **미중 갈등 재개, 희토류주에 기회** · 지켜보는 중" in text
+    assert "희토류 6종목 평균이 코스피보다 +1.0%p" in text and "유니온머티리얼 +1.0%" in text
+    assert "반도체 +0.0%p · 자동차 +0.0%p (코스피 대비)" in text and "코스피 +0.0% · 코스닥 +0.0%" in text
+    assert "희토류 6종목 평균이 코스피보다 +6.0%p (한 주 전 +0.0%p)" in _text(**_korea([100] * 5 + [106]))
+    down = RuntimeError("막힘")
+    assert f"자동차 {it.NA}" in _text(**{"005380.KS": down})
+    assert f"희토류주에 기회** · {it.NA}" in _text(**{"010130.KS": down})  # 일부 종목만으로 판정하지 않는다
+
+
+def test_brief_tells_rare_earth_verdict_only_on_that_day():
+    line = "❌ **미중 갈등 재개, 희토류주에 기회** · 틀림 (12/31 코스피에 15%p 뒤짐)"
+    assert line in it.build_brief_lines(FakeSources(**_korea([100, 80])))
+    assert line in it.build_brief_lines(FakeSources(**_korea([100, 80]), **{"^GSPC": RuntimeError("막힘")}))
+    assert it.build_brief_lines(FakeSources(**_korea([100, 80, 80]))) == []

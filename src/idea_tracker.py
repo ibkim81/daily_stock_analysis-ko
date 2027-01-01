@@ -45,6 +45,17 @@ SPX_HIGH = 7818.93  # 2026-10-06 종가(전고점). 넘으면 '조정은 소음'
 SPX_LOW = 6893.46  # 2026-12-15 종가(이번 조정의 저점). 밑돌면 틀린 것
 SPX_RULE = f"전고점 {SPX_HIGH:,.0f} 넘으면 맞음, 저점 {SPX_LOW:,.0f} 깨지면 틀림"
 
+# 2027-01-01 에 등록한 '미중 갈등 재개 → 희토류주' 기준. 등록 전 마지막 종가(12/30)부터 잰다.
+RARE_START = pd.Timestamp("2026-12-30")
+RARE_END = pd.Timestamp("2027-07-10")  # 미중 무역휴전 만료일. 이때까지 안 정해지면 끝남
+RARE_TITLE = "미중 갈등 재개, 희토류주에 기회"
+RARE_GAP = 15.0  # 여섯 종목 평균 수익률 빼기 코스피 수익률(%p)
+RARE_EARTH = {
+    "010130.KS": "고려아연", "229640.KS": "LS에코에너지", "127120.KQ": "제이에스링크",
+    "047400.KS": "유니온머티리얼", "000910.KS": "유니온", "047050.KS": "포스코인터내셔널",
+}
+TRADE_WAR_SECTORS = (("반도체", ("005930.KS", "000660.KS")), ("자동차", ("005380.KS", "000270.KS")))
+
 
 # ---------------------------------------------------------------------------
 # 값 받아 오기 (테스트에서는 이 클래스를 가짜로 바꿔 끼움)
@@ -225,6 +236,29 @@ def _spx_verdict(close: pd.Series) -> Tuple[str, str]:
     return WATCHING, ""
 
 
+def _basket_return(src: Sources, symbols: Tuple[str, ...]) -> pd.Series:
+    """RARE_START 종가에 같은 금액씩 담았을 때의 수익률(%). 하나라도 못 받으면 오류."""
+    table = pd.concat([src.close(s) for s in symbols], axis=1, join="inner").loc[RARE_START:]
+    if table.empty or table.index[0] != RARE_START:
+        raise ValueError("기준일 종가 없음")
+    return (table / table.iloc[0] - 1).mean(axis=1) * 100
+
+
+def _over_kospi(src: Sources, symbols: Tuple[str, ...]) -> pd.Series:
+    """코스피보다 얼마나 더 올랐는지(%p)."""
+    return (_basket_return(src, symbols) - _basket_return(src, ("^KS11",))).dropna()
+
+
+def _rare_verdict(gap: pd.Series) -> Tuple[str, str]:
+    """코스피를 15%p 앞서거나 뒤진 것 중 먼저 일어난 쪽으로 판정한다. 한 번 정해지면 바뀌지 않는다."""
+    for day, value in gap.loc[:RARE_END].items():
+        if value >= RARE_GAP:
+            return RIGHT, f" ({day.month}/{day.day} 코스피를 {RARE_GAP:.0f}%p 앞섬)"
+        if value <= -RARE_GAP:
+            return WRONG, f" ({day.month}/{day.day} 코스피에 {RARE_GAP:.0f}%p 뒤짐)"
+    return (OVER, " (휴전 만료일까지 안 정해짐)") if gap.index[-1] >= RARE_END else (WATCHING, "")
+
+
 def _try(fetch: Callable[[], Any], what: str) -> Any:
     try:
         return fetch()
@@ -305,6 +339,32 @@ def check_cta(src: Sources) -> CheckResult:
     ]
 
 
+def check_rare_earth(src: Sources) -> CheckResult:
+    """'2027년 초 반도체·희토류·자동차로 미중 갈등이 다시 시작되고, 희토류주에 기회가 있다'.
+
+    과거 미중 갈등 사건 11번을 보면 유니온·유니온머티리얼은 첫날 뛴 뒤 20거래일 동안 되밀린 때가 더 많았다.
+    그래서 하루 급등이 아니라 코스피보다 꾸준히 나은지로 판정한다.
+    """
+    gap = _over_kospi(src, tuple(RARE_EARTH))
+    verdict, when = _rare_verdict(gap)
+    before = _week_ago(gap)
+    week = f" (한 주 전 {before.iloc[-1]:+.1f}%p)" if len(before) else ""
+
+    def value(fetch: Callable[[], pd.Series], name: str, unit: str) -> str:
+        series = _try(fetch, name)
+        return f"{name} {NA}" if series is None or series.empty else f"{name} {series.iloc[-1]:+.1f}{unit}"
+
+    return verdict, when, [
+        f"희토류 6종목 평균이 코스피보다 {gap.iloc[-1]:+.1f}%p{week}",
+        f"12/30 종가부터 {RARE_GAP:.0f}%p 먼저 앞서면 맞음, 먼저 뒤지면 틀림 · 휴전 만료 7/10까지",
+        " · ".join(value(lambda s=s: _basket_return(src, (s,)), name, "%") for s, name in RARE_EARTH.items()),
+        " · ".join(value(lambda s=symbols: _over_kospi(src, s), name, "%p") for name, symbols in TRADE_WAR_SECTORS)
+        + " (코스피 대비)",
+        " · ".join(value(lambda s=s: _basket_return(src, (s,)), name, "%")
+                   for s, name in (("^KS11", "코스피"), ("^KQ11", "코스닥"))),
+    ]
+
+
 @dataclass(frozen=True)
 class Idea:
     title: str
@@ -316,6 +376,7 @@ IDEAS: Tuple[Idea, ...] = (
     Idea("신용시장이 조용하니 조정은 소음", check_credit, spx_rule=True),
     Idea("성장주가 가치주보다 싸다", check_style),
     Idea("CTA가 팔 만큼 팔았으니 반등", check_cta, spx_rule=True),
+    Idea(RARE_TITLE, check_rare_earth),
 )
 
 
@@ -339,17 +400,22 @@ def build_weekly_report(src: Optional[Sources] = None) -> List[str]:
 def build_brief_lines(src: Optional[Sources] = None) -> List[str]:
     """평일 아침 브리핑용. 지난 거래일에 맞음·틀림이 정해진 아이디어만 적고, 없으면 아무것도 넣지 않는다.
 
-    S&P500 종가 한 가지만 받으므로 가볍다. 신용 지표·CTA 같은 지표는 기준선 근처에서 날마다
+    종가만 받으므로 가볍다. 신용 지표·CTA 같은 지표는 기준선 근처에서 날마다
     오락가락하므로 주간 점검에서만 본다.
     """
     src = src or Sources()
-    spx = _try(lambda: src.close("^GSPC"), "S&P500")
-    if spx is None or len(spx) < 2:
-        return []
-    verdict, when = _spx_verdict(spx)
-    if verdict == WATCHING or _spx_verdict(spx.iloc[:-1])[0] != WATCHING:
-        return []
-    decided = [f"{MARKS[verdict]} **{idea.title}** · {verdict}{when}" for idea in IDEAS if idea.spx_rule]
+    decided: List[str] = []
+    spx_titles = [idea.title for idea in IDEAS if idea.spx_rule]
+    for fetch, judge, titles in (
+        (lambda: src.close("^GSPC"), _spx_verdict, spx_titles),
+        (lambda: _over_kospi(src, tuple(RARE_EARTH)), _rare_verdict, [RARE_TITLE]),
+    ):
+        series = _try(fetch, titles[0] if titles else "판정")
+        if series is None or len(series) < 2:
+            continue
+        verdict, when = judge(series)
+        if verdict in (RIGHT, WRONG) and judge(series.iloc[:-1])[0] == WATCHING:
+            decided += [f"{MARKS[verdict]} **{title}** · {verdict}{when}" for title in titles]
     return ["", "**🧭 아이디어 판정**", *decided, "　자세한 내용은 토요일 아이디어 주간 점검"] if decided else []
 
 
