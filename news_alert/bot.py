@@ -10,6 +10,7 @@
 2) 특별 트랙: 김용범 / 자본시장(주식시장) 대전환위원회 관련 기사는 따로 모아
    같은 사건끼리 묶고, 기사 본문을 읽어 핵심 내용을 요약해 칸을 나눠 담습니다.
 3) 관심종목(STOCK_LIST): 보낼 때마다 시세를 맨 위에 적고, 종목 관련 새 기사를 골라 담습니다.
+4) 국제금융센터: 아침에 올라오는 '국제금융속보'의 주요 뉴스를 요약해 따로 한 통 보냅니다(kcif.py).
 
 실행:
     python -m news_alert --dry-run      # 텔레그램 대신 콘솔 출력
@@ -39,6 +40,8 @@ from typing import Optional
 import feedparser
 import requests
 from dotenv import load_dotenv
+
+from news_alert import kcif
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
@@ -1557,7 +1560,8 @@ def run_once(dry_run: bool, init_only: bool = False, collect_only: bool = False)
     if collect_only:
         logger.info("모으기만 함: 보낼 소식 %d건을 아침 브리핑에 넘김", len(store.outbox()))
         return True
-    return flush(store, tg, now, quotes)
+    sent = flush(store, tg, now, quotes)
+    return kcif.run(store, tg.send, llm_json, now, _model_chain(None)[:2]) and sent
 
 
 class _ErrorCounter(logging.Handler):

@@ -39,6 +39,7 @@ def offline(monkeypatch, tmp_path):
     """수집·AI·발송을 가짜로 바꾼 환경."""
     monkeypatch.setattr(nb, "DB_PATH", tmp_path / "news.db")
     monkeypatch.setattr(nb, "QUIET_HOURS", "")
+    monkeypatch.setenv("NEWS_ALERT_KCIF", "false")  # 국제금융센터 홈페이지에 접속하지 않게
     monkeypatch.setattr(nb, "BRIEF_HOURS", 0)  # 묶음을 기다리지 않고 바로 (간격은 따로 시험)
     feeds = {"general": [], "kim": [], "miri": [], "brookfield": [], "watch": []}
     monkeypatch.setattr(nb, "fetch_quotes", lambda store: [
