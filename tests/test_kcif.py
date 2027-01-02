@@ -3,10 +3,12 @@
 
 import re
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import pytest
+import yaml
 
-from news_alert import kcif
+from news_alert import bot, kcif
 from news_alert.bot import Store
 
 ENTRY = """<li><h5 class="tit_bar">
@@ -59,6 +61,19 @@ def site(monkeypatch, tmp_path):
         def run(self, now, ai=None, delivered=True):
             send = lambda t: self.sent.append(t) or delivered  # noqa: E731
             return kcif.run(self.store, send, ai or fake_ai(), now, ("a", "b"))
+
+        def run_on_github(self, *times, posted_after=None, delivered=True):
+            """한 번 실행으로 끝까지. times 는 볼 때마다의 시각이고, posted_after 번 기다리면 오늘 글이 올라온다."""
+            waits = []
+
+            def wait(seconds):
+                waits.append(seconds)
+                if len(waits) == posted_after:
+                    self.entries = TODAY + OLD
+
+            send = lambda t: self.sent.append(t) or delivered  # noqa: E731
+            ok = kcif.keep_looking(self.store, send, fake_ai(), ("a", "b"), iter(times).__next__, wait)
+            return ok, len(waits)
 
     state = Site()
     monkeypatch.setattr(kcif, "_get", state.get)
@@ -168,3 +183,62 @@ def test_changed_body_notifies_once(site):
 def test_can_be_turned_off(site, monkeypatch):
     monkeypatch.setenv("NEWS_ALERT_KCIF", "false")
     assert site.run(at(8, 30)) and site.visits == []
+
+
+# ---------------------------------------------------------------- GitHub Actions 에서 한 번 실행
+MORNING = [at(8, 31), at(8, 41), at(8, 51), at(9, 1), at(9, 11), at(9, 21)]
+
+
+def test_github_run_waits_for_a_late_report(site):
+    assert site.run_on_github(*MORNING, posted_after=2) == (True, 2)
+    assert len(site.sent) == 1 and LINES["N1"] in site.sent[0]
+
+
+def test_github_run_ends_quietly_when_nothing_is_posted(site):
+    assert site.run_on_github(*MORNING) == (True, 5)
+    assert site.sent == []
+
+
+def test_github_run_reports_a_blocked_site_once(site):
+    site.error = RuntimeError("403")
+    assert site.run_on_github(*MORNING) == (False, 5)
+    assert len(site.sent) == 1 and "가져오지 못했어요" in site.sent[0]
+
+
+def test_github_run_gives_up_when_telegram_keeps_failing(site):
+    site.entries = TODAY
+    assert site.run_on_github(*MORNING, delivered=False) == (False, 5)
+
+
+@pytest.mark.parametrize("when", [at(13), at(7, 55), at(8, 30, day=3)])  # 늦은 수동 실행, 이른 시각, 일요일
+def test_github_run_outside_the_morning_does_not_wait(site, when):
+    site.entries = TODAY
+    assert site.run_on_github(when) == (True, 0)
+    assert len(site.sent) == (1 if when == at(13) else 0)
+
+
+@pytest.mark.parametrize("ok, code", [(True, 0), (False, 1)])
+def test_main_passes_the_bot_parts_and_exits_with_the_result(monkeypatch, ok, code):
+    seen = []
+    monkeypatch.setattr(kcif, "keep_looking", lambda *args: seen.extend(args) or ok)
+    monkeypatch.setattr("sys.argv", ["kcif"])
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1")
+    with pytest.raises(SystemExit) as done:
+        kcif.main()
+    store, send, llm_json, models = seen
+    assert done.value.code == code and store.get_meta("kcif_done_day") is None
+    assert send.__self__.dry_run is False and llm_json is bot.llm_json and len(set(models)) == 2
+
+
+def test_workflow_has_what_the_run_needs():
+    path = Path(kcif.__file__).resolve().parent.parent / ".github" / "workflows" / "kcif-daily.yml"
+    flow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    assert set(flow["on"]) == {"workflow_dispatch"}  # 시각은 cron-job.org 가 맞춤 (GitHub 예약은 늦음)
+    job = flow["jobs"]["send"]
+    step = next(s for s in job["steps"] if "news_alert.kcif" in s.get("run", ""))
+    assert step["run"].strip() == "python -m news_alert.kcif" and job["environment"] == "STOCK_LIST"
+    assert {"GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"} <= set(step["env"])
+    # 가장 이른 8시에 시작해도 마지막 확인까지 기다릴 수 있어야 함
+    longest = (kcif.CHECK_UNTIL.hour * 60 + kcif.CHECK_UNTIL.minute) - kcif.CHECK_FROM.hour * 60 + kcif.LOOK_AGAIN // 60
+    assert int(job["timeout-minutes"]) > longest

@@ -467,3 +467,12 @@ AI Studio의 모델별 무료 한도(하루/분당)에 맞춰 일마다 모델�
 - 2026년 10~12월 값은 기사로 확인해 미리 넣었어요.
 - 끄려면 GitHub Variables나 `.env`에 `MORNING_BRIEF_MEMORY=false`를 넣으세요.
 - 왜: 12월 DDR5 계약가 하락 소식을 계기로, 기사 검색만이 아니라 가격 변화를 매달 숫자로 보고 싶다고 하셨어요.
+
+## 59. 국제금융센터 주요뉴스를 PC 대신 GitHub에서
+
+- 새 작업 `.github/workflows/kcif-daily.yml`: 월~토 08:30에 cron-job.org가 Run workflow 버튼을 대신 눌러요(알람 값은 `ACTIONS_SETUP.md` 4번). `news_alert/kcif.py`를 바로 실행해요.
+- 왜: PC가 꺼져 있거나 절전 중이면 제때 못 보내요. GitHub에서는 PC와 상관없이 와요.
+- 8시 30분에 아직 안 올라왔으면 9시 20분이 지날 때까지 10분마다 다시 봐요. 최근 28일 가운데 24일은 8시 30분 전에, 가장 늦은 날은 8시 51분에 올라왔어요.
+- 홈페이지가 GitHub에서도 열리는지 먼저 시험했어요. 오늘 글을 2.6초 만에 읽었어요.
+- 알람이 되면 PC 봇은 `.env`에 `NEWS_ALERT_KCIF=false`를 넣어 꺼요. 둘 다 켜 두면 두 번 와요.
+- 보내지 않고 화면에서만 보려면 `python -m news_alert.kcif --dry-run`이에요.

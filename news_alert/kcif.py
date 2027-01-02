@@ -3,11 +3,13 @@
 국제금융센터(KCIF) '국제금융속보' 요약
 
 매일 아침 홈페이지에 올라오는 국제금융속보의 주요 뉴스를 요약해 텔레그램으로 한 통 보냅니다.
+- PC 가 꺼져 있어도 오도록 GitHub Actions(.github/workflows/kcif-daily.yml)가 월~토 아침에 한 번 실행합니다:
+  python -m news_alert.kcif (보내지 않고 화면에만 보려면 --dry-run)
+- PC 뉴스 봇(bot.py)도 보낼 수 있습니다. 두 번 오지 않게 PC 의 .env 에 NEWS_ALERT_KCIF=false 를 넣어 끕니다.
 - 올라오는 시간대(월~토 아침)에만 목록을 확인하고, 그날 속보를 보내면 다음 날까지 접속하지 않습니다.
 - robots.txt 가 일반 자동 수집을 반기지 않으므로 접속을 최소로 합니다: 목록 한 쪽, 오늘 글이 있을 때만 본문 한 쪽.
   접속이 막히면 우회하지 않습니다. PDF 는 받지 않습니다.
 - 시장 수치는 원문 그대로 옮깁니다. AI가 다시 쓴 문장은 한 줄씩 원문과 대조해, 다르면 그 줄은 원문을 씁니다.
-- NEWS_ALERT_KCIF=false 면 끕니다.
 """
 from __future__ import annotations
 
@@ -15,8 +17,11 @@ import html
 import logging
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+from time import sleep
 from typing import Callable, Optional, Sequence
 
 import requests
@@ -28,8 +33,9 @@ SITE = "https://www.kcif.or.kr"
 LIST_URL = f"{SITE}/annual/reportList?mn=001002"
 UA = {"User-Agent": "personal-news-reader/1.0"}
 # 속보 알림 메일 28통(2026-10~2027-01)이 모두 월~토 07:44~08:51(한국 시간)에 왔고, 메일에 이 글 주소가 들어 있어
-# 글은 그 전에 올라온다. 봇은 15분마다 돌므로 8시부터 보면 하루 두세 번 확인으로 충분하다.
+# 글은 그 전에 올라온다. 24통이 08:30 전이라 GitHub 알람은 08:30 에 맞추고, 늦는 날만 LOOK_AGAIN 초마다 다시 본다.
 CHECK_FROM, CHECK_UNTIL = time(8, 0), time(9, 20)
+LOOK_AGAIN = 600
 NEWS, VIEWS, MARKET = "주요뉴스", "해외시각", "국제금융시장"
 LABEL = "🌐 <b>[국제금융센터 주요뉴스]</b>"
 LINE_LIMIT = 160         # 한 줄 글자 수(모두 더해도 텔레그램 한 통 4096자를 넘지 않게)
@@ -219,7 +225,8 @@ def compose(letter: Letter, good: dict[str, str]) -> str:
 def is_due(store, local: datetime) -> bool:
     """지금 확인할 때인지. 시간대가 지난 뒤에는 마지막으로 한 번만 더 본다(늦은 글, PC가 꺼져 있던 날)."""
     return (
-        local.weekday() != 6 and local.time() >= CHECK_FROM
+        os.getenv("NEWS_ALERT_KCIF", "true").strip().lower() != "false"
+        and local.weekday() != 6 and local.time() >= CHECK_FROM
         and store.get_meta("kcif_done_day") != f"{local:%Y-%m-%d}"
     )
 
@@ -230,7 +237,7 @@ def run(
 ) -> bool:
     """오늘 속보를 요약해 보낸다. 보내지 못하면 다음 실행 때 다시 보낸다."""
     local = now.astimezone(KST)
-    if os.getenv("NEWS_ALERT_KCIF", "true").strip().lower() == "false" or not is_due(store, local):
+    if not is_due(store, local):
         return True
     today, last_look = f"{local:%Y-%m-%d}", local.time() > CHECK_UNTIL
 
@@ -263,3 +270,35 @@ def run(
         return False
     logger.info("국제금융센터 주요뉴스 내보냄: 쉬운 문장 %d줄, 원문 그대로 %d줄", len(good), len(source_lines(letter)) - len(good))
     return True
+
+
+def keep_looking(
+    store, send: Callable[[str], bool], llm_json: Callable[..., object], check_models: Sequence[Optional[str]] = (None,),
+    clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc), wait: Callable[[float], None] = sleep,
+) -> bool:
+    """한 번 실행으로 오늘 속보를 끝낸다. 아직 없거나 보내지 못했으면 CHECK_UNTIL 이 지날 때까지 다시 본다."""
+    while True:
+        now = clock()
+        ok = run(store, send, llm_json, now, check_models)
+        local = now.astimezone(KST)
+        if not is_due(store, local) or local.time() > CHECK_UNTIL:
+            return ok
+        logger.info("아직 보내지 못함: %d분 뒤 다시 확인", LOOK_AGAIN // 60)
+        wait(LOOK_AGAIN)
+
+
+def main() -> None:
+    from news_alert import bot  # bot 이 이 파일을 불러오므로 여기서 불러온다
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    for name in ("LiteLLM", "httpx"):  # 저장소가 공개라 실행 기록도 공개된다. 접속 주소(키가 들어갈 수 있음)는 남기지 않는다
+        logging.getLogger(name).setLevel(logging.WARNING)
+    store = bot.Store(Path(":memory:"))  # GitHub 에는 지난 실행의 기록이 없다. 하루 한 번만 실행되는 것에 맡긴다
+    if not is_due(store, datetime.now(KST)):
+        logger.info("보낼 때가 아님: 월~토 %s 이후에만 보냄", f"{CHECK_FROM:%H:%M}")
+    telegram = bot.Telegram(dry_run="--dry-run" in sys.argv)
+    raise SystemExit(0 if keep_looking(store, telegram.send, bot.llm_json, bot._model_chain(None)[:2]) else 1)
+
+
+if __name__ == "__main__":
+    main()

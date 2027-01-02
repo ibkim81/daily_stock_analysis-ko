@@ -1,0 +1,48 @@
+name: 국제금융센터 주요뉴스
+
+on:
+  # Run workflow 버튼으로만 실행. 월~토 08:30(한국 시간)에 cron-job.org가 이 버튼을 대신 누름.
+  # GitHub 자체 예약(schedule)은 몇 시간씩 늦을 때가 많아 쓰지 않음. 여기에 schedule을 넣으면 두 번 올 수 있음.
+  # 알람 설정은 ACTIONS_SETUP.md 4번, 보내는 내용과 확인하는 시간은 news_alert/kcif.py
+  workflow_dispatch:
+
+concurrency:
+  group: kcif-daily
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    # 아침 분석과 같은 곳의 Secrets(GEMINI_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)를 읽게 같은 Environment를 씀
+    environment: STOCK_LIST
+    # 속보가 늦는 날은 09:20이 지날 때까지 10분마다 다시 보므로 넉넉히 둠
+    timeout-minutes: 100
+
+    steps:
+      - name: 코드 내려받기
+        uses: actions/checkout@v5
+
+      - name: Python 환경 준비
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 필요한 패키지 설치
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # 홈페이지를 못 열거나 형식이 바뀌면 그 사실을 텔레그램으로 알리고 실패로 끝남. AI가 안 되면 원문 그대로 보냄
+      - name: 오늘 속보 요약해 보내기
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NEWS_ALERT_MODEL: ${{ vars.NEWS_ALERT_MODEL || 'gemini/gemini-3.1-flash-lite' }}
+          NEWS_ALERT_FALLBACK_MODELS: ${{ vars.NEWS_ALERT_FALLBACK_MODELS || 'gemini/gemini-3.5-flash-lite' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NEWS_ALERT_THREAD_ID: ${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}
+        run: python -m news_alert.kcif
