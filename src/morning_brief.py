@@ -7,6 +7,7 @@
 
 1. 오늘 자세: 코스피·코스닥·나스닥이 35일 평균 위면 단기 ✓, 120일 평균 위면 스윙 ✓
 2. 지난밤 미국: S&P500·나스닥·필라델피아 반도체 지수의 마지막 거래일 등락률
+   + 메모리 계약가: 마지막으로 발표된 달의 D램·낸드 계약가와 전월 대비 변화 (src/memory_prices.py)
 3. 아이디어 판정: 등록해 둔 아이디어의 맞음·틀림이 정해진 날에만 (전체는 토요일 주간 점검, src/idea_tracker.py)
 4. 종목마다 세 줄: 결론 / 오늘 볼 가격(20일 평균, 최근 20일 최고가) / 미국 짝꿍들 등락률과 평균
    + 근거 뉴스 한 건(제목과 링크)
@@ -302,16 +303,21 @@ def build_morning_brief(
     market_report: Optional[str] = None,
     include_ideas: Optional[bool] = None,
     idea_section_builder: Optional[Callable[[], List[str]]] = None,
+    include_memory: Optional[bool] = None,
+    memory_section_builder: Optional[Callable[[], List[str]]] = None,
 ) -> str:
     if include_kim is None:
         # 테스트처럼 데이터 함수를 바꿔 끼운 경우에는 인터넷이 필요한 김용범호 섹션을 끔
         include_kim = kim_section_enabled() and history_fetcher is _yf_history
     kim_section_builder = kim_section_builder or build_kim_section
-    from src import idea_tracker
+    from src import idea_tracker, memory_prices
 
     if include_ideas is None:
         include_ideas = idea_tracker.ideas_enabled() and history_fetcher is _yf_history
     idea_section_builder = idea_section_builder or idea_tracker.build_brief_lines
+    if include_memory is None:
+        include_memory = memory_prices.enabled() and history_fetcher is _yf_history
+    memory_section_builder = memory_section_builder or memory_prices.build_brief_lines
     now = now or datetime.now(KST)
     cache: Dict[str, Any] = {}
 
@@ -346,6 +352,8 @@ def build_morning_brief(
         us_parts.append(f"{label} {_fmt_pct(pct)}")
     us_day_text = f"({us_day.month}/{us_day.day})" if us_day else ""
     lines.append(f"**지난밤 미국**{us_day_text} " + " · ".join(us_parts))
+
+    memory_at = len(lines)  # 메모리 계약가가 들어갈 자리
 
     # 시장 전체 리뷰를 켠 경우에만 (MARKET_REVIEW_ENABLED)
     lines.extend(build_market_section(market_report))
@@ -385,6 +393,8 @@ def build_morning_brief(
     # 아이디어 판정은 정해진 날에만 나온다. 막히더라도 종목 칸에 영향이 없게 맨 나중에 만들어 끼운다
     if include_ideas:
         lines[ideas_at:ideas_at] = _safe(idea_section_builder, "아이디어 판정") or []
+    if include_memory:  # 앞쪽 자리라서 아이디어 칸보다 나중에 끼워야 자리가 밀리지 않는다
+        lines[memory_at:memory_at] = _safe(memory_section_builder, "메모리 계약가") or []
 
     if include_kim:
         lines.extend(kim_section_builder())

@@ -495,6 +495,8 @@ jobs:
           MORNING_BRIEF_MIRI: ${{ vars.MORNING_BRIEF_MIRI || 'true' }}
           # 아이디어 판정 줄 (맞음·틀림이 정해진 날에만 나옴, false 면 끔)
           MORNING_BRIEF_IDEAS: ${{ vars.MORNING_BRIEF_IDEAS || 'true' }}
+          # D램·낸드 계약가와 전월 대비 변화 줄 (false 면 끔)
+          MORNING_BRIEF_MEMORY: ${{ vars.MORNING_BRIEF_MEMORY || 'true' }}
           # 텔레그램·디스코드에 짧은 브리핑 대신 전체 보고서를 받으려면 false
           TELEGRAM_MORNING_BRIEF: ${{ vars.TELEGRAM_MORNING_BRIEF || 'true' }}
           DISCORD_MORNING_BRIEF: ${{ vars.DISCORD_MORNING_BRIEF || 'true' }}
