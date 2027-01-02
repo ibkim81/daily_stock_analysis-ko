@@ -235,10 +235,25 @@ def test_workflow_has_what_the_run_needs():
     path = Path(kcif.__file__).resolve().parent.parent / ".github" / "workflows" / "kcif-daily.yml"
     flow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     assert set(flow["on"]) == {"workflow_dispatch"}  # 시각은 cron-job.org 가 맞춤 (GitHub 예약은 늦음)
-    job = flow["jobs"]["send"]
-    step = next(s for s in job["steps"] if "news_alert.kcif" in s.get("run", ""))
-    assert step["run"].strip() == "python -m news_alert.kcif" and job["environment"] == "STOCK_LIST"
-    assert {"GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"} <= set(step["env"])
     # 가장 이른 8시에 시작해도 마지막 확인까지 기다릴 수 있어야 함
     longest = (kcif.CHECK_UNTIL.hour * 60 + kcif.CHECK_UNTIL.minute) - kcif.CHECK_FROM.hour * 60 + kcif.LOOK_AGAIN // 60
-    assert int(job["timeout-minutes"]) > longest
+    for job in flow["jobs"].values():
+        step = job["steps"][-1]
+        assert step["run"].strip() == "python -m news_alert.kcif" and job["environment"] == "STOCK_LIST"
+        assert {"GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"} <= set(step["env"])
+        assert int(job["timeout-minutes"]) > longest
+
+
+def test_workflow_moves_to_another_server_only_when_it_cannot_connect():
+    path = Path(kcif.__file__).resolve().parent.parent / ".github" / "workflows" / "kcif-daily.yml"
+    jobs = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
+    names = list(jobs)
+    assert len(names) == 3 and "needs" not in jobs[names[0]]
+    for before, after in zip(names, names[1:]):
+        # 앞 서버가 '넘김'을 남겼을 때만 이어받는다. 보냈거나 실패했으면 실행되지 않아 두 번 오지 않는다
+        assert jobs[before]["outputs"] == {"next": "${{ steps.connect.outputs.next }}"}
+        assert (jobs[after]["needs"], jobs[after]["if"]) == (before, f"needs.{before}.outputs.next == 'yes'")
+    for job in jobs.values():
+        connect, *rest = job["steps"]
+        assert connect["id"] == "connect" and f'"$GITHUB_JOB" != {names[-1]} ]' in connect["run"]
+        assert {s["if"] for s in rest} == {"steps.connect.outputs.next != 'yes'"}

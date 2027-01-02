@@ -13,31 +13,50 @@ concurrency:
 permissions:
   contents: read
 
+# GitHub 서버 가운데 일부는 국제금융센터에 아예 연결되지 않고, 그 서버에서는 다시 해도 안 됨(2027-01-02 시험: 12대 중 2대).
+# 그래서 서버마다 연결부터 확인하고, 안 되면 다음 서버가 이어받음. 이미 보냈거나 다른 이유로 실패하면 넘기지 않음.
 jobs:
-  send:
+  server1:
     runs-on: ubuntu-latest
     # 아침 분석과 같은 곳의 Secrets(GEMINI_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)를 읽게 같은 Environment를 씀
     environment: STOCK_LIST
     # 속보가 늦는 날은 09:20이 지날 때까지 10분마다 다시 보므로 넉넉히 둠
     timeout-minutes: 100
+    outputs: &outputs
+      next: ${{ steps.connect.outputs.next }}
+    steps: &steps
+      - name: 국제금융센터에 연결되는 서버인지 확인
+        id: connect
+        run: |
+          for try in 1 2; do
+            timeout 10 bash -c '</dev/tcp/www.kcif.or.kr/443' && exit 0
+          done
+          # 마지막 서버는 그래도 계속함. 09:20이 지날 때까지 다시 해 보고, 끝까지 안 되면 텔레그램으로 알림
+          if [ "$GITHUB_JOB" != server3 ]; then
+            echo "::warning::이 서버에서는 국제금융센터에 연결되지 않아 다음 서버로 넘김"
+            echo "next=yes" >> "$GITHUB_OUTPUT"
+          fi
 
-    steps:
       - name: 코드 내려받기
+        if: steps.connect.outputs.next != 'yes'
         uses: actions/checkout@v5
 
       - name: Python 환경 준비
+        if: steps.connect.outputs.next != 'yes'
         uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: 'pip'
 
       - name: 필요한 패키지 설치
+        if: steps.connect.outputs.next != 'yes'
         run: |
           pip install --upgrade pip
           pip install -r requirements.txt
 
       # 홈페이지를 못 열거나 형식이 바뀌면 그 사실을 텔레그램으로 알리고 실패로 끝남. AI가 안 되면 원문 그대로 보냄
       - name: 오늘 속보 요약해 보내기
+        if: steps.connect.outputs.next != 'yes'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           NEWS_ALERT_MODEL: ${{ vars.NEWS_ALERT_MODEL || 'gemini/gemini-3.1-flash-lite' }}
@@ -46,3 +65,21 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           NEWS_ALERT_THREAD_ID: ${{ secrets.TELEGRAM_MESSAGE_THREAD_ID }}
         run: python -m news_alert.kcif
+
+  server2:
+    needs: server1
+    if: needs.server1.outputs.next == 'yes'
+    runs-on: ubuntu-latest
+    environment: STOCK_LIST
+    timeout-minutes: 100
+    outputs: *outputs
+    steps: *steps
+
+  server3:
+    needs: server2
+    if: needs.server2.outputs.next == 'yes'
+    runs-on: ubuntu-latest
+    environment: STOCK_LIST
+    timeout-minutes: 100
+    outputs: *outputs
+    steps: *steps

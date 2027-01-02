@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [修复] 国际金融中心（국제금융센터）快讯摘要：部分 GitHub 服务器无法连接官网（实测 12 台中 2 台），`kcif-daily.yml` 改为先检查连接，连不上时交给下一台服务器，最多三台；第三台到 09:20 仍连不上则推送提示。
 - [改进] 韩国国际金融中心（국제금융센터）每日快讯摘要可由 GitHub Actions 发送，电脑关机时也能收到：新增 `kcif-daily.yml`，周一至周六韩国时间 08:30 由 cron-job.org 触发，尚未发布时每 10 分钟重查，直至 09:20；电脑端设置 `NEWS_ALERT_KCIF=false` 可避免重复推送。
 - [新功能] 晨间简报新增一行“메모리 계약가”：按月记录 DRAM（DDR5 16Gb、DDR4 8Gb）与 NAND（128Gb MLC）合约价并显示环比变化；数值取自韩国媒体报道，至少两家一致才记录，不使用 AI；`MORNING_BRIEF_MEMORY=false` 可关闭。
 - [新功能] 新闻提醒新增韩国国际金融中心（국제금융센터）每日快讯摘要：周一至周六仅在发布时段（韩国时间 08:00–09:20，之后最多补查一次）查看官网列表，每天单独推送一条 Telegram；`NEWS_ALERT_KCIF=false` 可关闭。
